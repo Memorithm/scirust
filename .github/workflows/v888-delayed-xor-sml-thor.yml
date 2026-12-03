@@ -128,10 +128,11 @@ jobs:
           # Re-verify every consumed file after the run.
           PYTHONPATH=scripts/v888_ports01 "$PY" -c "import json, host_run; host_run.verify_location(json.load(open('scripts/v888_ports01/protocol.json')), __import__('pathlib').Path('$root'))"
           (cd "$XOR_EVIDENCE" && sha256sum *.tsv > results.sha256)
+          cat "$XOR_EVIDENCE/results.sha256"
       - name: Descriptive summary (reference vs matched controls)
         run: |
           set -euo pipefail
-          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" <<'PY' | tee "$XOR_EVIDENCE/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" <<'PY' | tee "$XOR_EVIDENCE/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
           import csv, sys, glob, os
           from collections import defaultdict
           rows = []
