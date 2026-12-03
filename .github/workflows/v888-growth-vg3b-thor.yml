@@ -132,7 +132,10 @@ jobs:
           assert summary["topology_advantage_claim"] is False
           for arm in summary["arms"]:
               assert arm["edge_count"] == summary["pairs"]
-              assert arm["degree_mismatch_nodes"] == 0
+              # The edge-count arm is matched on edge count only; it is not
+              # degree-matched by design (see v888_growth_controls).
+              if arm["arm"] != "edge_count":
+                  assert arm["degree_mismatch_nodes"] == 0, arm
           print("summary_ok")
           PY
           sha256sum "$OUT/summary.json" > "$VG3B_EVIDENCE/summary.sha256"
