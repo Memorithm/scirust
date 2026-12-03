@@ -236,6 +236,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blas-src"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b95e83dc868db96e69795c0213143095f03de9dd3252f205d4ac716e4076a7e0"
+dependencies = [
+ "openblas-src",
+]
+
+[[package]]
 name = "blas-sys"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3004,6 +3013,7 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "blas",
+ "blas-src",
  "half",
  "libc",
  "libm",

@@ -51,7 +51,8 @@ fi
               && [[ "$cgroup" == "0::/system.slice/ollama.service" ]] \
               && [[ "$process_name" == "/usr/local/lib/ollama/llama-server" ]] \
               && [[ "$cmdline" == *"/usr/local/lib/ollama/llama-server --model /usr/share/ollama/.ollama/models/blobs/sha256-"* ]] \
-              && [[ "$cmdline" == *" --host 127.0.0.1 "* ]]; then
+              && [[ "$cmdline" == *" --host 127.0.0.1 "* ]] \
+              && [[ "$cmdline" == *" --offline"* ]]; then
               exit 0
             fi
 exit 1
