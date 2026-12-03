@@ -1,20 +1,9 @@
-# Proposed GitHub Actions workflow for V888-GROWTH VG-3D.
-# Intended path: .github/workflows/v888-growth-vg3d-thor.yml
-# Not installed under .github/workflows/ in this PR because the available
-# OAuth token lacks the `workflow` scope required to create workflow files.
-# Copy/rename into .github/workflows/ with a token that has workflow scope.
-#
 name: V888-GROWTH VG-3D modularity/mixing/agreement
 
 on:
   push:
-    branches:
-      - research/v888-growth-vg3d-exporter-1500
-      - research/v888-growth-vg3d-ensemble-exporter-1500
+    branches: [claude/project-thread-hzqxb5]
     paths:
-      - "scirust-graph/**"
-      - "docs/research/V888_GROWTH_VG3D.md"
-      - "docs/V888_GROWTH_PROGRAM.md"
       - ".github/workflows/v888-growth-vg3d-thor.yml"
   workflow_dispatch:
 
