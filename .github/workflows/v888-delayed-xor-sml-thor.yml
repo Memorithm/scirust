@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SML_PINNED: 27230d60e56481af4bc9a743c1f7835a28685707
+  SML_PINNED: 71ed8eaad075f7b0778e9b86bd920451e46764fd
 
 jobs:
   prepare:
