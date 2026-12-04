@@ -38,6 +38,11 @@ CI exports `RUSTFLAGS="-D warnings"`: every warning is an error.
 mutually exclusive BLAS backends. Since RUSTSEC-2026-0450, `blas-mkl` links
 **only an operator-installed local MKL runtime**; it does not invoke the
 vulnerable `intel-mkl-src`/`ocipkg` OCI downloader.
+For systems with a preinstalled OpenBLAS library,
+`scirust-core/blas-openblas-system` additionally selects `openblas-src/system`
+and requires a visible `libopenblas` native linker provider. CI qualifies it
+using Ubuntu 24.04 `libopenblas-dev` with real AXPY/GEMM FFI calls compared
+against the scalar backend.
 
 ## 2. The `scirust` unified CLI
 

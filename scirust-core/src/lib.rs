@@ -52,6 +52,12 @@
 //! a maintenance contract — every new `Op` must be added to the duplicated
 //! backward match in `autodiff/parallel.rs`; see their module headers.
 
+// `blas-openblas` links OpenBLAS through `blas-src`. The system-provider
+// variant additionally names `openblas-src` directly so that its
+// `system` feature (installed libopenblas) keeps its native link directives.
+#[cfg(feature = "blas-openblas-system")]
+use openblas_src as _;
+
 pub mod io;
 pub mod nn;
 // Local cache-aware SIMD tiling kernels. This module lives at

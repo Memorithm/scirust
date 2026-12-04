@@ -3022,6 +3022,7 @@ dependencies = [
  "num-bigint",
  "num-rational",
  "num-traits",
+ "openblas-src",
  "rand 0.8.7",
  "rand_distr 0.4.3",
  "rayon",
