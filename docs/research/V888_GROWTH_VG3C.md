@@ -77,10 +77,8 @@ metric bundle per arm, and writes:
 - `rich_club_reference_total.tsv`
 - `summary.json`
 
-No raw BANC rows are emitted. The Thor workflow recipe is retained as
-`docs/research/V888_GROWTH_VG3C_THOR_WORKFLOW.yml` until a credential with the
-GitHub `workflow` scope can install it at
-`.github/workflows/v888-growth-vg3c-thor.yml`.
+No raw BANC rows are emitted. The Thor workflow is installed at
+`.github/workflows/v888-growth-vg3c-thor.yml` (`workflow_dispatch`).
 
 ## What VG-3C does not claim
 

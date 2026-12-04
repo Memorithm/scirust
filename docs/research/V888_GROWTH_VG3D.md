@@ -89,9 +89,8 @@ the joined annotation, and writes only compact summaries:
 | `deltas.tsv` | nano-scaled integer deltas of each control arm against the reference |
 | `summary.json` | provenance, Louvain bounds, annotation coverage and the explicit `false` claim flags |
 
-The Thor workflow recipe `docs/research/V888_GROWTH_VG3D_THOR_WORKFLOW.yml`
-(intended path `.github/workflows/v888-growth-vg3d-thor.yml`; kept under
-`docs/` because the available token lacks `workflow` scope) derives the
+The Thor workflow `.github/workflows/v888-growth-vg3d-thor.yml`
+(`workflow_dispatch`) derives the
 hemilineage table from the external `banc_888_meta.feather` into a private
 runner directory that is never uploaded, records only its row count and
 SHA-256, and uploads the compact summaries above.
@@ -139,7 +138,6 @@ recipe runs `--ensemble 16` (seeds 29 to 44) and checks these fields.
 
 ## Next VG-3D work
 
-- install the workflow recipe with a `workflow`-scoped credential and record
-  the first Thor evidence run, including the 16-seed ensemble summaries;
+- record the first Thor evidence run of the installed workflow, including the 16-seed ensemble summaries;
 - only after that run, decide whether any descriptor's dispersion is narrow
   enough to support a later qualification step.
