@@ -1,18 +1,19 @@
 name: V888 delayed-XOR campaign (SML consumer) on Thor
 
-# Runs the SML-GENIUS delayed-XOR harness (sml.v888-delayed-xor/v1) on the 12
+# Runs the SML-GENIUS delayed-XOR harness (sml.v888-delayed-xor/v1 to /v4) on the 12
 # qualified BOOL-0.2a source cases x 5 arms. The subsets stay on Thor; this
 # workflow only reads the hash-verified same-host cache published by the
 # PORTS-DYN1 preparation step. Descriptive held-out counts only: no topology
 # advantage, biological or promotion claim.
 on:
-  push:
-    branches: [claude/project-thread-hzqxb5]
-    paths: ['.github/workflows/v888-delayed-xor-sml-thor.yml']
   workflow_dispatch:
     inputs:
       sml_ref:
         description: 'Full SML-GENIUS commit SHA of the harness'
+        required: false
+        default: ''
+      protocol:
+        description: 'Declared protocol version (v1, v2, v3 or v4)'
         required: false
         default: ''
 
@@ -24,7 +25,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SML_PINNED: 71ed8eaad075f7b0778e9b86bd920451e46764fd
+  # v4 declaration commit (SML-GENIUS PR #1195); v4 protocol sha256
+  # 14e1a3b4eb22e3eff71f366fbf870cebcef206cb022e612e4ea99b8421778ec4.
+  # v2 ran at 98c53190 (run 47397105486), v3 at bb1455b3 (run 47402917928).
+  SML_PINNED: 3bea541210470482a71fdc2dca93c9a0bb31d304
+  XOR_PROTOCOL_DEFAULT: v4
 
 jobs:
   prepare:
@@ -77,10 +82,16 @@ jobs:
           test -n "$ref" || ref="$SML_PINNED"
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "SML_REF=$ref" >> "$GITHUB_ENV"
+          proto="${{ github.event.inputs.protocol }}"
+          test -n "$proto" || proto="$XOR_PROTOCOL_DEFAULT"
+          [[ "$proto" =~ ^v[1234]$ ]]
+          echo "XOR_PROTOCOL=$proto" >> "$GITHUB_ENV"
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           repository: Memorithm/SML-GENIUS
           ref: ${{ env.SML_REF }}
+          # SML-GENIUS is private: read-only token (contents:read on SML-GENIUS only).
+          token: ${{ secrets.SML_GENIUS_READ_TOKEN }}
           persist-credentials: false
           path: v888-xor-${{ github.run_id }}-${{ github.run_attempt }}/sml
       - name: Isolate toolchain, build and evidence
@@ -123,16 +134,18 @@ jobs:
           bin="$CARGO_TARGET_DIR/release/sml-v888-delayed-xor"
           cases="$("$PY" -c "import json; print(' '.join(sorted(json.load(open('scripts/v888_ports01/protocol.json'))['case_receipts'])))")"
           for case in $cases; do
-            timeout 600 "$bin" "$root/$case" > "$XOR_EVIDENCE/$case.tsv"
+            timeout 600 "$bin" --protocol "$XOR_PROTOCOL" "$root/$case" > "$XOR_EVIDENCE/$case.tsv"
           done
           # Re-verify every consumed file after the run.
           PYTHONPATH=scripts/v888_ports01 "$PY" -c "import json, host_run; host_run.verify_location(json.load(open('scripts/v888_ports01/protocol.json')), __import__('pathlib').Path('$root'))"
+          grep -h '^# protocol_sha256=' "$XOR_EVIDENCE"/*.tsv | sort | uniq -c
           (cd "$XOR_EVIDENCE" && sha256sum *.tsv > results.sha256)
           cat "$XOR_EVIDENCE/results.sha256"
       - name: Descriptive summary (reference vs matched controls)
+        if: env.XOR_PROTOCOL == 'v1' || env.XOR_PROTOCOL == 'v2'
         run: |
           set -euo pipefail
-          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" <<'PY' | tee "$XOR_EVIDENCE/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" "$XOR_PROTOCOL" <<'PY' | tee "$XOR_EVIDENCE/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
           import csv, sys, glob, os
           from collections import defaultdict
           rows = []
@@ -142,19 +155,27 @@ jobs:
           acc = lambda r: int(r['test_correct']) / int(r['test_total'])
           by = defaultdict(dict)
           ctrl = defaultdict(list)
+          span = defaultdict(int)
           for r in rows:
               key = (r['case'], r['source'], r['readout'], int(r['delay']))
+              if r['source'] == 'span_affine':
+                  span[(r['arm'], r['readout'], int(r['delay']))] += int(r['test_correct'])
+                  continue
               if r['arm'] == '-':
                   ctrl[(r['source'], r['readout'], int(r['delay']))].append(acc(r))
               else:
                   by[key][r['arm']] = acc(r)
-          print('# V888 delayed-XOR (sml.v888-delayed-xor/v1), held-out accuracy, chance 0.5\n')
-          print('Controls (mean over cases):\n')
+          print(f'# V888 delayed-XOR (sml.v888-delayed-xor/{sys.argv[2]}), held-out accuracy, chance 0.5\n')
+          print('Exact GF(2) span (affine rail), cases in span out of 12:\n')
+          print('| arm | quantity | delay | cases |\n|---|---|---:|---:|')
+          for (a, q, d), v in sorted(span.items()):
+              print(f'| {a} | {q} | {d} | {v} |')
+          print('\nControls (mean over cases):\n')
           print('| control | readout | delay | mean acc |\n|---|---|---:|---:|')
           for (s, ro, d), v in sorted(ctrl.items()):
               print(f'| {s} | {ro} | {d} | {sum(v)/len(v):.4f} |')
           print('\nReservoir rails (12 cases): mean reference, mean best matched control, cases with reference > best control\n')
-          print('| rail | readout | delay | ref | best ctrl | ref>ctrl | ref max |\n|---|---|---:|---:|---:|---:|---:|')
+          print('| rail | readout | delay | ref | best ctrl | ref>ctrl | ref>=0.6 | ref max |\n|---|---|---:|---:|---:|---:|---:|---:|')
           agg = defaultdict(list)
           for (case, s, ro, d), arms in by.items():
               controls = [v for a, v in arms.items() if a != 'reference']
@@ -162,7 +183,100 @@ jobs:
           for (s, ro, d), v in sorted(agg.items()):
               ref = [x for x, _ in v]; best = [y for _, y in v]
               wins = sum(x > y for x, y in v)
-              print(f'| {s} | {ro} | {d} | {sum(ref)/len(ref):.4f} | {sum(best)/len(best):.4f} | {wins}/{len(v)} | {max(ref):.4f} |')
+              hi = sum(x >= 0.6 for x in ref)
+              print(f'| {s} | {ro} | {d} | {sum(ref)/len(ref):.4f} | {sum(best)/len(best):.4f} | {wins}/{len(v)} | {hi}/{len(v)} | {max(ref):.4f} |')
+          print('\ntopology_advantage_claim=false biological_claim=false promotion=false')
+          PY
+      - name: Declared v3/v4 analysis (capacity curves, paired comparison)
+        if: env.XOR_PROTOCOL == 'v3' || env.XOR_PROTOCOL == 'v4'
+        run: |
+          set -euo pipefail
+          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" "$XOR_PROTOCOL" <<'PY' | tee "$XOR_EVIDENCE/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv, sys, glob, os
+          from collections import defaultdict
+          rows = []
+          for path in sorted(glob.glob(os.path.join(sys.argv[1], '*.tsv'))):
+              with open(path) as f:
+                  rows += list(csv.DictReader((l for l in f if not l.startswith('#')), delimiter='\t'))
+          proto = sys.argv[2] if len(sys.argv) > 2 else 'v3'
+          acc = lambda r: int(r['test_correct']) / int(r['test_total'])
+          cases = sorted({r['case'] for r in rows})
+          N = len(cases)
+          mean = lambda v: sum(v) / len(v)
+          print(f'# V888 delayed-XOR (sml.v888-delayed-xor/{proto}), {N} cases, held-out accuracy, chance 0.5\n')
+          span = defaultdict(int)
+          ctrl = defaultdict(list)
+          cell = defaultdict(dict)  # (target, case, arm, rail, readout) -> {(budget, delay): acc}
+          for r in rows:
+              d, k = int(r['delay']), int(r['budget'])
+              tgt = r.get('target') or 'xor'
+              if r['source'] == 'span_affine':
+                  if r['readout'] == 'span_target':
+                      span[(r['arm'], k, d)] += int(r['test_correct'])
+              elif r['arm'] == '-':
+                  ctrl[(tgt, r['source'], r['readout'], d)].append(acc(r))
+              else:
+                  cell[(tgt, r['case'], r['arm'], r['source'], r['readout'])][(k, d)] = acc(r)
+          targets = [t for t in ('xor', 'recall') if any(key[0] == t for key in cell)]
+          arms = sorted({key[2] for key in cell})
+          controls = [a for a in arms if a != 'reference']
+          budgets = sorted({k for v in cell.values() for k, _ in v})
+          delays = sorted({d for v in cell.values() for _, d in v})
+          sec = 0
+          if span:
+              sec += 1
+              print(f'## {sec}. Exact GF(2) span of the target (affine rail), cases of {N}\n')
+              print('| arm | budget | ' + ' | '.join(f'd={d}' for d in delays) + ' |')
+              print('|---|---:|' + '---:|' * len(delays))
+              for a in arms:
+                  for k in budgets:
+                      print(f'| {a} | {k} | ' + ' | '.join(str(span[(a, k, d)]) for d in delays) + ' |')
+              print()
+          sec += 1
+          print(f'## {sec}. Controls (mean over cases)\n')
+          print('| target | control | readout | ' + ' | '.join(f'd={d}' for d in delays) + ' |')
+          print('|---|---|---|' + '---:|' * len(delays))
+          for t, s, ro in sorted({(t, s, ro) for t, s, ro, _ in ctrl}):
+              print(f'| {t} | {s} | {ro} | ' + ' | '.join(f'{mean(ctrl[(t, s, ro, d)]):.3f}' for d in delays) + ' |')
+          C = {key: mean(list(v.values())) for key, v in cell.items()}
+          for t in targets:
+              pairs = sorted({(s, ro) for (tt, _, _, s, ro) in cell if tt == t})
+              sec += 1
+              print(f'\n## {sec}. Capacity curves, target {t} (mean over cases)\n')
+              print('| rail | readout | arm | C | ' + ' | '.join(f'K={k}' for k in budgets) + ' | ' + ' | '.join(f'd={d}' for d in delays) + ' |')
+              print('|---|---|---|---:|' + '---:|' * (len(budgets) + len(delays)))
+              for s, ro in pairs:
+                  for a in arms:
+                      cs = [cell[(t, c, a, s, ro)] for c in cases]
+                      byk = [mean([mean([v[(k, d)] for d in delays]) for v in cs]) for k in budgets]
+                      byd = [mean([mean([v[(k, d)] for k in budgets]) for v in cs]) for d in delays]
+                      print(f'| {s} | {ro} | {a} | {mean([C[(t, c, a, s, ro)] for c in cases]):.3f} | ' + ' | '.join(f'{x:.3f}' for x in byk) + ' | ' + ' | '.join(f'{x:.3f}' for x in byd) + ' |')
+              sec += 1
+              role = 'primary' if t == 'xor' else 'secondary, descriptive only'
+              print(f'\n## {sec}. Paired comparison of capacity C, target {t} ({role}), reference vs each control (margin 0.01)\n')
+              print('| rail | readout | informative | ' + ' | '.join(f'vs {c} (W/T/L)' for c in controls) + ' | verdict |')
+              print('|---|---|---|' + '---|' * len(controls) + '---|')
+              for s, ro in pairs:
+                  informative = any(
+                      sum(C[(t, c, a, s, ro)] >= 0.55 for c in cases) >= 6 and sum(C[(t, c, a, s, ro)] <= 0.97 for c in cases) >= 6
+                      for a in arms)
+                  cols, ahead, behind = [], 0, []
+                  for ctl in controls:
+                      diff = [C[(t, c, 'reference', s, ro)] - C[(t, c, ctl, s, ro)] for c in cases]
+                      w = sum(x > 0.01 for x in diff); l = sum(x < -0.01 for x in diff)
+                      cols.append(f'{w}/{N - w - l}/{l}')
+                      ahead += w >= 10
+                      if l >= 10:
+                          behind.append(ctl)
+                  if not informative:
+                      verdict = 'uninformative'
+                  elif ahead == len(controls):
+                      verdict = 'CANDIDATE (confirm separately)' if t == 'xor' else 'reference ahead of all (recall, descriptive)'
+                  elif behind:
+                      verdict = 'control ahead: ' + ','.join(behind)
+                  else:
+                      verdict = 'no difference'
+                  print(f'| {s} | {ro} | {"yes" if informative else "no"} | ' + ' | '.join(cols) + f' | {verdict} |')
           print('\ntopology_advantage_claim=false biological_claim=false promotion=false')
           PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
