@@ -1,18 +1,22 @@
 name: V888 delayed-XOR campaign (SML consumer) on Thor
 
-# Runs the SML-GENIUS delayed-XOR harness (sml.v888-delayed-xor/v1) on the 12
+# Runs the SML-GENIUS delayed-XOR harness (sml.v888-delayed-xor/v1 or /v2) on the 12
 # qualified BOOL-0.2a source cases x 5 arms. The subsets stay on Thor; this
 # workflow only reads the hash-verified same-host cache published by the
 # PORTS-DYN1 preparation step. Descriptive held-out counts only: no topology
 # advantage, biological or promotion claim.
 on:
   push:
-    branches: [claude/project-thread-hzqxb5]
+    branches: [claude/v888-xor-v2-17964075594249]
     paths: ['.github/workflows/v888-delayed-xor-sml-thor.yml']
   workflow_dispatch:
     inputs:
       sml_ref:
         description: 'Full SML-GENIUS commit SHA of the harness'
+        required: false
+        default: ''
+      protocol:
+        description: 'Declared protocol version (v1 or v2)'
         required: false
         default: ''
 
@@ -24,7 +28,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SML_PINNED: 71ed8eaad075f7b0778e9b86bd920451e46764fd
+  # v2 declaration commit (SML-GENIUS PR #1179); v2 protocol sha256
+  # 6f829a661363233c02d88486f723f11805574e0cffe527884665fc041d00e7b5.
+  SML_PINNED: 98c53190f33990cc8bfcec35ec7903f8e9de8878
+  XOR_PROTOCOL_DEFAULT: v2
 
 jobs:
   prepare:
@@ -77,6 +84,10 @@ jobs:
           test -n "$ref" || ref="$SML_PINNED"
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "SML_REF=$ref" >> "$GITHUB_ENV"
+          proto="${{ github.event.inputs.protocol }}"
+          test -n "$proto" || proto="$XOR_PROTOCOL_DEFAULT"
+          [[ "$proto" =~ ^v[12]$ ]]
+          echo "XOR_PROTOCOL=$proto" >> "$GITHUB_ENV"
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           repository: Memorithm/SML-GENIUS
@@ -123,16 +134,17 @@ jobs:
           bin="$CARGO_TARGET_DIR/release/sml-v888-delayed-xor"
           cases="$("$PY" -c "import json; print(' '.join(sorted(json.load(open('scripts/v888_ports01/protocol.json'))['case_receipts'])))")"
           for case in $cases; do
-            timeout 600 "$bin" "$root/$case" > "$XOR_EVIDENCE/$case.tsv"
+            timeout 600 "$bin" --protocol "$XOR_PROTOCOL" "$root/$case" > "$XOR_EVIDENCE/$case.tsv"
           done
           # Re-verify every consumed file after the run.
           PYTHONPATH=scripts/v888_ports01 "$PY" -c "import json, host_run; host_run.verify_location(json.load(open('scripts/v888_ports01/protocol.json')), __import__('pathlib').Path('$root'))"
+          grep -h '^# protocol_sha256=' "$XOR_EVIDENCE"/*.tsv | sort | uniq -c
           (cd "$XOR_EVIDENCE" && sha256sum *.tsv > results.sha256)
           cat "$XOR_EVIDENCE/results.sha256"
       - name: Descriptive summary (reference vs matched controls)
         run: |
           set -euo pipefail
-          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" <<'PY' | tee "$XOR_EVIDENCE/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$V888_DATA_ROOT/.analysis-venv/bin/python" - "$XOR_EVIDENCE" "$XOR_PROTOCOL" <<'PY' | tee "$XOR_EVIDENCE/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
           import csv, sys, glob, os
           from collections import defaultdict
           rows = []
@@ -142,19 +154,27 @@ jobs:
           acc = lambda r: int(r['test_correct']) / int(r['test_total'])
           by = defaultdict(dict)
           ctrl = defaultdict(list)
+          span = defaultdict(int)
           for r in rows:
               key = (r['case'], r['source'], r['readout'], int(r['delay']))
+              if r['source'] == 'span_affine':
+                  span[(r['arm'], r['readout'], int(r['delay']))] += int(r['test_correct'])
+                  continue
               if r['arm'] == '-':
                   ctrl[(r['source'], r['readout'], int(r['delay']))].append(acc(r))
               else:
                   by[key][r['arm']] = acc(r)
-          print('# V888 delayed-XOR (sml.v888-delayed-xor/v1), held-out accuracy, chance 0.5\n')
-          print('Controls (mean over cases):\n')
+          print(f'# V888 delayed-XOR (sml.v888-delayed-xor/{sys.argv[2]}), held-out accuracy, chance 0.5\n')
+          print('Exact GF(2) span (affine rail), cases in span out of 12:\n')
+          print('| arm | quantity | delay | cases |\n|---|---|---:|---:|')
+          for (a, q, d), v in sorted(span.items()):
+              print(f'| {a} | {q} | {d} | {v} |')
+          print('\nControls (mean over cases):\n')
           print('| control | readout | delay | mean acc |\n|---|---|---:|---:|')
           for (s, ro, d), v in sorted(ctrl.items()):
               print(f'| {s} | {ro} | {d} | {sum(v)/len(v):.4f} |')
           print('\nReservoir rails (12 cases): mean reference, mean best matched control, cases with reference > best control\n')
-          print('| rail | readout | delay | ref | best ctrl | ref>ctrl | ref max |\n|---|---|---:|---:|---:|---:|---:|')
+          print('| rail | readout | delay | ref | best ctrl | ref>ctrl | ref>=0.6 | ref max |\n|---|---|---:|---:|---:|---:|---:|---:|')
           agg = defaultdict(list)
           for (case, s, ro, d), arms in by.items():
               controls = [v for a, v in arms.items() if a != 'reference']
@@ -162,7 +182,8 @@ jobs:
           for (s, ro, d), v in sorted(agg.items()):
               ref = [x for x, _ in v]; best = [y for _, y in v]
               wins = sum(x > y for x, y in v)
-              print(f'| {s} | {ro} | {d} | {sum(ref)/len(ref):.4f} | {sum(best)/len(best):.4f} | {wins}/{len(v)} | {max(ref):.4f} |')
+              hi = sum(x >= 0.6 for x in ref)
+              print(f'| {s} | {ro} | {d} | {sum(ref)/len(ref):.4f} | {sum(best)/len(best):.4f} | {wins}/{len(v)} | {hi}/{len(v)} | {max(ref):.4f} |')
           print('\ntopology_advantage_claim=false biological_claim=false promotion=false')
           PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
