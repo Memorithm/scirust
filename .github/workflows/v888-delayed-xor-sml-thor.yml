@@ -6,9 +6,6 @@ name: V888 delayed-XOR campaign (SML consumer) on Thor
 # PORTS-DYN1 preparation step. Descriptive held-out counts only: no topology
 # advantage, biological or promotion claim.
 on:
-  push:
-    branches: [claude/v888-xor-v2-17964075594249]
-    paths: ['.github/workflows/v888-delayed-xor-sml-thor.yml']
   workflow_dispatch:
     inputs:
       sml_ref:
@@ -92,6 +89,8 @@ jobs:
         with:
           repository: Memorithm/SML-GENIUS
           ref: ${{ env.SML_REF }}
+          # SML-GENIUS is private: read-only token (contents:read on SML-GENIUS only).
+          token: ${{ secrets.SML_GENIUS_READ_TOKEN }}
           persist-credentials: false
           path: v888-xor-${{ github.run_id }}-${{ github.run_attempt }}/sml
       - name: Isolate toolchain, build and evidence
