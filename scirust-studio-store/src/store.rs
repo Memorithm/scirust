@@ -84,7 +84,7 @@ impl RunStore {
         capability_id: &str,
         scenario_toml: &str,
     ) -> Result<PendingRun, StoreError> {
-        let started_at = chrono::Utc::now();
+        let started_at = scirust_studio_runtime::clock::UtcTimestamp::now();
         let scenario_sha256 = sha256_hex(scenario_toml.as_bytes());
         let run_id = self.allocate_run_id(&started_at, &scenario_sha256)?;
 
@@ -114,10 +114,10 @@ impl RunStore {
     /// name is free.
     fn allocate_run_id(
         &self,
-        started_at: &chrono::DateTime<chrono::Utc>,
+        started_at: &scirust_studio_runtime::clock::UtcTimestamp,
         scenario_sha256: &str,
     ) -> Result<String, StoreError> {
-        let stamp = started_at.format("%Y%m%dT%H%M%SZ");
+        let stamp = started_at.to_compact();
         let short_hash = &scenario_sha256[..16];
         let base = format!("{stamp}-{short_hash}");
 
@@ -428,7 +428,7 @@ impl PendingRun {
             result_sha256,
             status,
             started_at_rfc3339: self.started_at_rfc3339.clone(),
-            finished_at_rfc3339: chrono::Utc::now().to_rfc3339(),
+            finished_at_rfc3339: scirust_studio_runtime::clock::UtcTimestamp::now().to_rfc3339(),
             environment: EnvironmentFingerprint::current(),
             result_schema_version: RESULT_SCHEMA_VERSION,
             store_version: env!("CARGO_PKG_VERSION").to_string(),

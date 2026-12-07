@@ -48,6 +48,16 @@
 //! 4. **Every decision is sealed** — proofs carry SHA-256 manifests for
 //!    third-party replay/audit.
 
+/// Milliseconds since the Unix epoch from the system clock (replaces
+/// `chrono::Utc::now().timestamp_millis()`, RUSTSEC-2026-0543).
+pub(crate) fn unix_millis_now() -> i64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    }
+}
+
 pub mod advanced_indicators;
 pub mod agent;
 pub mod arbitrage;

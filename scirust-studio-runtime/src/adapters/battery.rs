@@ -434,7 +434,7 @@ impl CapabilityAdapter for BatteryAdapter {
             .value;
 
         let wall_start = std::time::Instant::now();
-        let started_at = chrono::Utc::now();
+        let started_at = crate::clock::UtcTimestamp::now();
 
         let y0 = model.initial_state(soc0, temp0);
         let traj = simulate_cancellable(
@@ -574,7 +574,7 @@ impl CapabilityAdapter for BatteryAdapter {
                 adapter_crate: "scirust-studio-runtime".to_string(),
                 adapter_version: env!("CARGO_PKG_VERSION").to_string(),
                 started_at_rfc3339: started_at.to_rfc3339(),
-                completed_at_rfc3339: chrono::Utc::now().to_rfc3339(),
+                completed_at_rfc3339: crate::clock::UtcTimestamp::now().to_rfc3339(),
                 elapsed_seconds: wall_start.elapsed().as_secs_f64(),
                 seed: None,
             },

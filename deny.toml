@@ -27,13 +27,6 @@ ignore = [
     # undertaken for that reason would be wasted churn. The blocker is the
     # Metal backend of the GPU stack, not the linear-algebra stack.
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; reaches the graph via wgpu-hal -> metal, which depends on it in every published version — upgrading nalgebra/simba does not remove it" },
-    # RUSTSEC-2026-0543 (2026-11-17): chrono is declared unmaintained,
-    # informational notice without a specific exploitable vulnerability.
-    # Temporary, advisory-specific exception tracked by SciRust issue #1737.
-    # Required migration off chrono is due 2027-02-17. The CI deny job has
-    # a UTC expiry guard and blocks once that date passes if this exception
-    # remains. Do not extend without a separate audited decision.
-    { id = "RUSTSEC-2026-0543", reason = "temporary informational unmaintained chrono advisory; tracked by issue #1737, expires 2027-02-17 with CI guard; migrate time APIs before deadline" },
 ]
 
 [licenses]

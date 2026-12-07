@@ -356,7 +356,7 @@ impl CapabilityAdapter for OrnsteinUhlenbeckAdapter {
         let steps = (span / dt).round() as usize;
 
         let wall_start = std::time::Instant::now();
-        let started_at = chrono::Utc::now();
+        let started_at = crate::clock::UtcTimestamp::now();
 
         let replicates = resolve_replicates(s, DESCRIPTOR.determinism).expect("validated");
         let seeds = replicate_seeds(seed, replicates);
@@ -590,7 +590,7 @@ impl CapabilityAdapter for OrnsteinUhlenbeckAdapter {
                 adapter_crate: "scirust-studio-runtime".to_string(),
                 adapter_version: env!("CARGO_PKG_VERSION").to_string(),
                 started_at_rfc3339: started_at.to_rfc3339(),
-                completed_at_rfc3339: chrono::Utc::now().to_rfc3339(),
+                completed_at_rfc3339: crate::clock::UtcTimestamp::now().to_rfc3339(),
                 elapsed_seconds: wall_start.elapsed().as_secs_f64(),
                 // The one capability so far for which this is populated: the
                 // result is a sample, and this is what makes it the same

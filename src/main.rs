@@ -26,7 +26,26 @@
 //! Usage : `cargo run --features openclaw --bin openclaw-u`
 //!         `OPENCLAW_UNSAFE_MUTATE=1 cargo run --features openclaw --bin openclaw-u`
 
-use chrono::Local;
+use time::OffsetDateTime;
+use time::format_description::FormatItem;
+use time::macros::format_description;
+
+/// RFC 3339 with explicit numeric offset (same shape as the former
+/// `chrono::local_now_rfc3339()`).
+const RFC3339_OFFSET: &[FormatItem<'static>] = format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond][offset_hour sign:mandatory]:[offset_minute]"
+);
+const HMS: &[FormatItem<'static>] = format_description!("[hour]:[minute]:[second]");
+
+/// Local wall-clock time; falls back to UTC when the local offset cannot be
+/// determined soundly (e.g. multi-threaded process on Unix).
+fn local_now() -> OffsetDateTime {
+    OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc())
+}
+
+fn local_now_rfc3339() -> String {
+    local_now().format(RFC3339_OFFSET).unwrap_or_default()
+}
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -192,7 +211,7 @@ struct CoreState {
 
 impl CoreState {
     fn birth() -> Self {
-        let now = Local::now().to_rfc3339();
+        let now = local_now_rfc3339();
         Self {
             energy: 50.0,
             goals: Vec::new(),
@@ -207,7 +226,11 @@ impl CoreState {
     }
 
     fn log(&mut self, entry: &str) {
-        let line = format!("[{}] {}", Local::now().format("%H:%M:%S"), entry);
+        let line = format!(
+            "[{}] {}",
+            local_now().format(HMS).unwrap_or_default(),
+            entry
+        );
         if self.history.len() >= MAX_HISTORY
         {
             self.history.pop_front();
@@ -216,7 +239,7 @@ impl CoreState {
     }
 
     fn touch(&mut self) {
-        self.last_heartbeat = Local::now().to_rfc3339();
+        self.last_heartbeat = local_now_rfc3339();
     }
 }
 
@@ -325,7 +348,7 @@ fn mutation_enabled() -> bool {
 }
 
 async fn log_evolution(entry: &str) {
-    let line = format!("[{}] {}\n", Local::now().to_rfc3339(), entry);
+    let line = format!("[{}] {}\n", local_now_rfc3339(), entry);
     if let Ok(mut file) = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)

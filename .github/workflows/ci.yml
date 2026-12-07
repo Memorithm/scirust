@@ -482,17 +482,18 @@ jobs:
               exit 1
             fi
           done
-      # RUSTSEC-2026-0543 is an informational unmaintained chrono notice, not
-      # a documented exploitable vulnerability. Issue #1737 requires migration
-      # by 2027-02-17; fail closed if its temporary waiver survives that date.
-      # Other advisories remain fatal under cargo-deny.
-      - name: Expire the narrowly scoped chrono maintenance exception
+      # Issue #1737: the workspace migrated off chrono (RUSTSEC-2026-0543,
+      # unmaintained). Keep it out of the graph rather than re-waiving it.
+      - name: Keep unmaintained chrono out of the dependency graph
         shell: bash
         run: |
           set -euo pipefail
-          if grep -Fq 'id = "RUSTSEC-2026-0543"' deny.toml && \
-             [[ "$(date -u +%F)" > "2027-02-17" ]]; then
-            echo "::error::chrono waiver expired; migrate chrono and remove RUSTSEC-2026-0543 from deny.toml (issue #1737)"
+          if grep -Fq 'name = "chrono"' Cargo.lock; then
+            echo "::error::chrono (RUSTSEC-2026-0543, unmaintained) is back in Cargo.lock; use std::time or the time crate (issue #1737)"
+            exit 1
+          fi
+          if grep -Fq 'RUSTSEC-2026-0543' deny.toml; then
+            echo "::error::do not re-waive RUSTSEC-2026-0543 (issue #1737)"
             exit 1
           fi
       - name: Audit default dependency graph
