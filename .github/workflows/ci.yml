@@ -742,6 +742,19 @@ jobs:
           echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
           echo "SCIRUST_REQUIRE_WGPU=1" >> "$GITHUB_ENV"
           dpkg-query -W mesa-vulkan-drivers libvulkan1 vulkan-tools
+          # Issue #1740: every SIGSEGV seen in wgpu_reference ran on the
+          # ubuntu-26.04 image with Mesa 26.0.8 and parallel test threads;
+          # on Mesa 25.2.x (ubuntu-24.04) run serially it has not recurred.
+          # Fail closed if the image drifts to an unqualified Mesa series
+          # instead of silently re-exposing that driver crash.
+          mesa="$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
+          case "$mesa" in
+            25.2.*) echo "qualified Mesa lavapipe series: $mesa" ;;
+            *)
+              echo "::error::unqualified Mesa lavapipe $mesa (qualified: 25.2.x); requalify wgpu_reference on it before widening this gate (issue #1740)"
+              exit 2
+              ;;
+          esac
           vulkaninfo --summary
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -767,6 +780,17 @@ jobs:
           RUST_TEST_THREADS=1 cargo +nightly-2026-07-02 test \
             -p scirust --features tensor-canonical-wgpu --locked \
             -- --test-threads=1 --nocapture
+      # Bounded crash diagnostics (issue #1740): on failure only, record the
+      # kernel's view (OOM killer, segfault lines) and the driver identity.
+      # Read-only; never turns a failure green.
+      - name: Collect lavapipe crash diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          dpkg-query -W mesa-vulkan-drivers libvulkan1 || true
+          vulkaninfo --summary 2>&1 | grep -E 'driverName|driverInfo|apiVersion' || true
+          sudo dmesg --ctime 2>/dev/null | grep -Ei 'segfault|oom|killed process|lavapipe|llvmpipe' | tail -n 50 || true
+          free -m || true
 
   # Native linkage and numerical equivalence of the secure OpenBLAS
   # replacement: cargo-deny alone cannot prove BLAS FFI symbols resolve.
