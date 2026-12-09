@@ -54,5 +54,21 @@ fi
               && [[ "$cmdline" == *" --host 127.0.0.1 "* ]] \
               && [[ "$cmdline" == *" --offline"* ]]; then
               exit 0
+            # Exact managed service identities observed in jobs 147050343180
+            # and 147676323848; RemoteOps owns their lifecycle. A match means
+            # busy/defer only, never permission to execute CUDA concurrently.
+            # /proc/cmdline ends in NUL, flattened by the caller to one space.
+            elif [[ "$proc_user" == "cybercheck" ]] \
+              && [[ "$ppid" == "1" ]] \
+              && [[ "$cgroup" == "0::/system.slice/sentinel-catalog.service" ]] \
+              && [[ "$process_name" == "/opt/remoteops/sentinel-llamacpp/bin/llama-server" ]] \
+              && [[ "${cmdline% }" == "/opt/remoteops/sentinel-llamacpp/bin/llama-server --model /srv/models/sentinel-catalog/516b1c49028157a82df4f828f2d078ef92840501643b6c84c5b4f0680a6dd54b.gguf --alias sentinel-catalog --host 127.0.0.1 --port 39878 --ctx-size 4096 --n-gpu-layers all --device CUDA0 --threads 8" ]]; then
+              exit 0
+            elif [[ "$proc_user" == "remoteops" ]] \
+              && [[ "$ppid" == "1" ]] \
+              && [[ "$cgroup" == "0::/system.slice/remoteops-qwen4-hermes.service" ]] \
+              && [[ "$process_name" == "/home/remoteops/.local/share/remoteops/qwen4-hermes/build-cuda/bin/llama-server" ]] \
+              && [[ "${cmdline% }" == "/home/remoteops/.local/share/remoteops/qwen4-hermes/build-cuda/bin/llama-server --model /home/remoteops/.local/share/remoteops/qwen4-hermes/Qwen4-35B-A3B-abliterated-Mix-33G.gguf --alias qwen4-35b-a3b:mix-33g --host 127.0.0.1 --port 11443 --ctx-size 524288 --parallel 1 --device CUDA0 --n-gpu-layers all --fit off --jinja --load-mode mmap --lazy-mode on --override-tensor per_layer_token_embd=CPU --flash-attn on --reasoning auto --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --no-webui --metrics" ]]; then
+              exit 0
             fi
 exit 1
