@@ -79,4 +79,36 @@ assert_code 1 unknown-workload unknown 1 \
 assert_code 2 malformed-identity remoteops 1 "" "/tmp/proc" "/tmp/proc"
 assert_code 2 missing-fields remoteops 1
 
+
+# Exact observed RemoteOps GPU services (synthetic identities, no GPU access).
+sentinel_exe="/opt/remoteops/sentinel-llamacpp/bin/llama-server"
+sentinel_unit="0::/system.slice/sentinel-catalog.service"
+sentinel_cmd="/opt/remoteops/sentinel-llamacpp/bin/llama-server --model /srv/models/sentinel-catalog/516b1c49028157a82df4f828f2d078ef92840501643b6c84c5b4f0680a6dd54b.gguf --alias sentinel-catalog --host 127.0.0.1 --port 39878 --ctx-size 4096 --n-gpu-layers all --device CUDA0 --threads 8"
+assert_code 0 sentinel-managed cybercheck 1 "$sentinel_unit" "$sentinel_exe" "$sentinel_cmd"
+assert_code 0 sentinel-proc-trailing-space cybercheck 1 "$sentinel_unit" "$sentinel_exe" "$sentinel_cmd "
+assert_code 1 sentinel-wrong-user root 1 "$sentinel_unit" "$sentinel_exe" "$sentinel_cmd"
+assert_code 1 sentinel-wrong-parent cybercheck 2 "$sentinel_unit" "$sentinel_exe" "$sentinel_cmd"
+assert_code 1 sentinel-wrong-unit cybercheck 1 "0::/system.slice/sentinel-catalog-copy.service" "$sentinel_exe" "$sentinel_cmd"
+assert_code 1 sentinel-wrong-binary cybercheck 1 "$sentinel_unit" "/tmp/llama-server" "$sentinel_cmd"
+assert_code 1 sentinel-wrong-host cybercheck 1 "$sentinel_unit" "$sentinel_exe" "${sentinel_cmd/127.0.0.1/0.0.0.0}"
+assert_code 1 sentinel-wrong-port cybercheck 1 "$sentinel_unit" "$sentinel_exe" "${sentinel_cmd/39878/12345}"
+assert_code 1 sentinel-wrong-model cybercheck 1 "$sentinel_unit" "$sentinel_exe" "${sentinel_cmd/.gguf/.other.gguf}"
+assert_code 1 sentinel-extra-option cybercheck 1 "$sentinel_unit" "$sentinel_exe" "$sentinel_cmd --host 0.0.0.0"
+assert_code 1 sentinel-wrong-command cybercheck 1 "$sentinel_unit" "$sentinel_exe" "/tmp/llama-server $sentinel_cmd"
+
+qwen_exe="/home/remoteops/.local/share/remoteops/qwen4-hermes/build-cuda/bin/llama-server"
+qwen_unit="0::/system.slice/remoteops-qwen4-hermes.service"
+qwen_cmd="/home/remoteops/.local/share/remoteops/qwen4-hermes/build-cuda/bin/llama-server --model /home/remoteops/.local/share/remoteops/qwen4-hermes/Qwen4-35B-A3B-abliterated-Mix-33G.gguf --alias qwen4-35b-a3b:mix-33g --host 127.0.0.1 --port 11443 --ctx-size 524288 --parallel 1 --device CUDA0 --n-gpu-layers all --fit off --jinja --load-mode mmap --lazy-mode on --override-tensor per_layer_token_embd=CPU --flash-attn on --reasoning auto --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --no-webui --metrics"
+assert_code 0 qwen-managed remoteops 1 "$qwen_unit" "$qwen_exe" "$qwen_cmd"
+assert_code 0 qwen-proc-trailing-space remoteops 1 "$qwen_unit" "$qwen_exe" "$qwen_cmd "
+assert_code 1 qwen-wrong-user root 1 "$qwen_unit" "$qwen_exe" "$qwen_cmd"
+assert_code 1 qwen-wrong-parent remoteops 2 "$qwen_unit" "$qwen_exe" "$qwen_cmd"
+assert_code 1 qwen-wrong-unit remoteops 1 "0::/system.slice/remoteops-qwen4-hermes-copy.service" "$qwen_exe" "$qwen_cmd"
+assert_code 1 qwen-wrong-binary remoteops 1 "$qwen_unit" "/tmp/llama-server" "$qwen_cmd"
+assert_code 1 qwen-wrong-host remoteops 1 "$qwen_unit" "$qwen_exe" "${qwen_cmd/127.0.0.1/0.0.0.0}"
+assert_code 1 qwen-wrong-port remoteops 1 "$qwen_unit" "$qwen_exe" "${qwen_cmd/11443/12345}"
+assert_code 1 qwen-wrong-model remoteops 1 "$qwen_unit" "$qwen_exe" "${qwen_cmd/.gguf/.other.gguf}"
+assert_code 1 qwen-extra-option remoteops 1 "$qwen_unit" "$qwen_exe" "$qwen_cmd --host 0.0.0.0"
+assert_code 1 qwen-wrong-command remoteops 1 "$qwen_unit" "$qwen_exe" "/tmp/llama-server $qwen_cmd"
+
 echo "NATIVE_ARM64_GPU_OCCUPANT_POLICY_PASS cases=$cases (no hardware touched)"

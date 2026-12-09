@@ -16,4 +16,3 @@ serde = { version = "1", features = ["derive"] }
 # how a result leaves this crate, and a result that does not parse back to
 # the same bits is not the result that was computed.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }

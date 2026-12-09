@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,7 +101,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--budget", type=int, default=4000)
     args = ap.parse_args(argv)
 
-    path = tempfile.mktemp(suffix=".ccos")
+    tmpdir = tempfile.mkdtemp(prefix="ccos-")  # private (0700) dir: no mktemp race
+    path = os.path.join(tmpdir, "workspace.ccos")
     ccos = args.ccos_bin
 
     rule("1. The agent ingests its workspace into CCOS memory")
@@ -155,7 +157,7 @@ def main(argv: list[str]) -> int:
         print("   The window above is what the agent feeds the model. Offline, the")
         print("   point stands: CCOS put the root cause (db.rs) in front of the agent.")
 
-    os.path.exists(path) and os.remove(path)
+    shutil.rmtree(tmpdir, ignore_errors=True)
     return 0 if ok else 1
 
 

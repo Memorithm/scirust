@@ -36,6 +36,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -122,14 +123,15 @@ def ccos_context(ccos_bin: str, worktree: Path, subdir: str, target: str, budget
     reqs = [{"op": "ingest", "uri": u, "source": s} for u, s in srcs.items()]
     reqs.append({"op": "recall", "strategy": "around", "anchor": f"file:{target}", "budget": budget})
     inp = "\n".join(json.dumps(r) for r in reqs)
-    path = tempfile.mktemp(suffix=".ccos")
+    tmpdir = tempfile.mkdtemp(prefix="ccos-")  # private (0700) dir: no mktemp race
+    path = os.path.join(tmpdir, "workspace.ccos")
     try:
         out = subprocess.run([ccos_bin, "memory", "--path", path], input=inp, capture_output=True, text=True, timeout=120)
         lines = [json.loads(x) for x in out.stdout.splitlines() if x.strip()]
         win = lines[-1] if lines else {"items": []}
         files = [i["uri"][len("file:") :] for i in win.get("items", []) if i["uri"].startswith("file:")]
     finally:
-        Path(path).exists() and os.remove(path)
+        shutil.rmtree(tmpdir, ignore_errors=True)
     # target first, then the rest in recall order
     ordered = [target] + [f for f in files if f != target]
     return _budget_files(ordered, srcs, budget)
@@ -255,7 +257,8 @@ def ccos_page_fault_context(
     else:
         reqs.append({"op": "recall", "strategy": "working_set", "budget": budget})
     inp = "\n".join(json.dumps(r) for r in reqs)
-    path = tempfile.mktemp(suffix=".ccos")
+    tmpdir = tempfile.mkdtemp(prefix="ccos-")  # private (0700) dir: no mktemp race
+    path = os.path.join(tmpdir, "workspace.ccos")
     try:
         out = subprocess.run([ccos_bin, "memory", "--path", path],
                              input=inp, capture_output=True, text=True, timeout=120).stdout
@@ -264,7 +267,7 @@ def ccos_page_fault_context(
     except (subprocess.SubprocessError, json.JSONDecodeError):
         files = list(fault_files)
     finally:
-        Path(path).exists() and os.remove(path)
+        shutil.rmtree(tmpdir, ignore_errors=True)
     return _budget_files(files, srcs, budget)
 
 

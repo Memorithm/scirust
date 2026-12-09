@@ -4154,7 +4154,6 @@ dependencies = [
 name = "scirust-studio-runtime"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "scirust-sim",
  "scirust-studio-command",
  "scirust-studio-registry",
@@ -4178,7 +4177,6 @@ dependencies = [
 name = "scirust-studio-store"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "scirust-studio-runtime",
  "serde",
  "serde_json",

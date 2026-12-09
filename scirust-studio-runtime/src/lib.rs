@@ -14,6 +14,7 @@
 
 mod adapter;
 mod adapters;
+pub mod clock;
 mod control;
 mod ensemble;
 mod execute_support;

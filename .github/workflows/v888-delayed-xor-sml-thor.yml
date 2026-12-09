@@ -76,13 +76,16 @@ jobs:
           persist-credentials: false
           path: v888-xor-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Select pinned SML harness commit
+        env:
+          INPUT_SML_REF: ${{ github.event.inputs.sml_ref }}
+          INPUT_PROTOCOL: ${{ github.event.inputs.protocol }}
         run: |
           set -euo pipefail
-          ref="${{ github.event.inputs.sml_ref }}"
+          ref="$INPUT_SML_REF"
           test -n "$ref" || ref="$SML_PINNED"
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "SML_REF=$ref" >> "$GITHUB_ENV"
-          proto="${{ github.event.inputs.protocol }}"
+          proto="$INPUT_PROTOCOL"
           test -n "$proto" || proto="$XOR_PROTOCOL_DEFAULT"
           [[ "$proto" =~ ^v[1234]$ ]]
           echo "XOR_PROTOCOL=$proto" >> "$GITHUB_ENV"

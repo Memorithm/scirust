@@ -26,7 +26,7 @@ scirust-variational = { path = "scirust-variational" }
 tokio = { version = "1", features = ["full"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-chrono = { version = "0.4", features = ["serde"], optional = true }
+time = { version = "0.3", features = ["formatting", "local-offset", "macros"], optional = true }
 rand = { version = "0.8", optional = true }
 # Used only by the bundled `openclaw-u` demo binary (src/main.rs) to
 # integrity-protect its `state.json` with an HMAC-SHA256 tag. Already present
@@ -63,7 +63,7 @@ flat-autotune = [
     "dep:flat-attention-planner",
     "dep:flat-elastic-kernel",
 ]
-openclaw = ["dep:tokio", "dep:serde", "dep:serde_json", "dep:chrono", "dep:rand", "dep:sha2"]
+openclaw = ["dep:tokio", "dep:serde", "dep:serde_json", "dep:time", "dep:rand", "dep:sha2"]
 # The canonical tensor facade with a backend the caller supplies:
 # `scirust::tensor_canonical::{CanonicalProgram, TensorND, ReferencePlanRuntime, …}`.
 # Deliberately backend-free — it imposes no adapter and no GPU stack.
