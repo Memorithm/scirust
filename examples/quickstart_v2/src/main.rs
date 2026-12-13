@@ -1,6 +1,6 @@
 // examples/quickstart_v2/src/main.rs
 //
-// SciRust v11.1 — Quickstart : MLP classifieur 2D
+// SciRust — Quickstart : MLP classifieur 2D
 //
 // Tâche : classifier 4 points 2D en 2 classes (problème non-linéaire)
 //
@@ -15,23 +15,8 @@
 // Optim  : Adam(lr=0.05)
 //
 // Critère de succès : les 4 prédictions doivent être correctes (4/4).
-// Si oui → SciRust v11.1 entraîne un modèle non-linéaire bout-en-bout.
-//
-// ============================================================
-//
-// NOTE POUR UN AGENT QUI LIRAIT CE FICHIER :
-//
-// Cette démo est l'oracle final de SciRust v11.1. Sa convergence (4/4)
-// est la preuve empirique que les composants suivants fonctionnent
-// correctement et de manière cohérente :
-//
-//   - Tape AD avec backward correct sur ~15 ops
-//   - Adam optimizer avec bias correction
-//   - Linear, ReLU, Sequential
-//   - CrossEntropyLoss numériquement stable
-//
-// Si tu modifies ce fichier, préserve l'invariant "4/4 sur la tâche XOR
-// classification" comme oracle de non-régression.
+// Ce test de régression couvre cet entraînement et ses quatre exemples.
+// Il ne mesure pas la généralisation à de nouvelles données.
 
 use scirust_core::autodiff::optim::{Adam, Optimizer};
 use scirust_core::autodiff::reverse::{Tape, Tensor};
@@ -40,7 +25,7 @@ use scirust_core::nn::{
 };
 
 fn main() {
-    println!("=== SciRust v11.1 — Quickstart MLP classifieur ===\n");
+    println!("=== SciRust — Quickstart MLP classifieur ===\n");
 
     // -------- Dataset XOR-classification -------- //
     // 4 points 2D, 2 classes.
@@ -153,7 +138,7 @@ fn main() {
     if correct == 4
     {
         println!("\n✅ SUCCÈS — Le MLP a appris la tâche non-linéaire.");
-        println!("   SciRust v11.1 entraîne réellement des modèles ML.");
+        println!("   Les quatre points de la table XOR sont correctement classés.");
         std::process::exit(0);
     }
     else

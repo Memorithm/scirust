@@ -51,6 +51,11 @@ expect() {
 }
 expect 2 --only
 expect 2 --only=unknown
+expect 2 --only=test --only fmt --list
+expect 2 --skip fmt --skip=deny --list
+expect 2 --quick --with-examples
+expect 2 --only fmt --with-examples
+expect 2 --skip examples --with-examples
 expect 2 --skip fmt,
 expect 2 --only test --quick
 expect 2 --only doc --skip test

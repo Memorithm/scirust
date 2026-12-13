@@ -65,6 +65,10 @@ validate_selection() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --only|--only=*) [[ -z "$ONLY" ]] || usage_error "use one --only with a comma-separated list" ;;
+    --skip|--skip=*) [[ -z "$SKIP" ]] || usage_error "use one --skip with a comma-separated list" ;;
+  esac
+  case "$1" in
     --quick)         QUICK=1 ;;
     --strict)        STRICT=1 ;;
     --no-clean)      CLEAN=0 ;;
@@ -82,6 +86,9 @@ done
 
 if [[ -n "$ONLY" && ( -n "$SKIP" || $QUICK -eq 1 ) ]]; then
   usage_error "--only cannot be combined with --quick or --skip"
+fi
+if [[ $WITH_EXAMPLES -eq 1 && ( $QUICK -eq 1 || -n "$ONLY" || ",$SKIP," == *,examples,* ) ]]; then
+  usage_error "--with-examples requires a default selection that does not skip examples"
 fi
 if [[ ",$ONLY," == *,examples,* ]]; then WITH_EXAMPLES=1; fi
 extra=optional

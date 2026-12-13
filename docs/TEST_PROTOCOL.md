@@ -36,8 +36,9 @@ Run in a dedicated checkout with no concurrent Cargo builds.
 | `--skip` | Exclude names from the default or quick plan |
 
 Use `--list` with the same selection to preview it without creating files.
-Unknown names, empty selections and mixing `--only` with `--skip` or `--quick`
-return code 2. Use `--help` for descriptions.
+Unknown names, empty selections, repeated lists and mixing `--only` with
+`--skip` or `--quick` return code 2. Use `--with-examples` with the default
+plan only. Use `--only examples` for a dedicated run.
 
 ## What "test ALL functionality" means here
 
