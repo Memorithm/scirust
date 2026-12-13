@@ -155,6 +155,8 @@ impl Core2Outputs {
 pub struct Core2ReferenceSession {
     graph: Graph,
     constants: Core2Constants,
+    // Index of the last consuming node. Outputs live until extraction.
+    last_use: Vec<usize>,
 }
 
 impl Core2ReferenceSession {
@@ -175,7 +177,25 @@ impl Core2ReferenceSession {
             }
         }
 
-        Ok(Self { graph, constants })
+        // Validation guarantees topological order. Unused values expire as
+        // soon as they have been computed and checked, including dead inputs.
+        let mut last_use: Vec<_> = (0..graph.nodes().len()).collect();
+        for (index, node) in graph.nodes().iter().enumerate()
+        {
+            for input in &node.inputs
+            {
+                last_use[input.get() as usize] = index;
+            }
+        }
+        for output in graph.outputs()
+        {
+            last_use[output.get() as usize] = graph.nodes().len();
+        }
+        Ok(Self {
+            graph,
+            constants,
+            last_use,
+        })
     }
 
     pub fn graph(&self) -> &Graph {
@@ -190,7 +210,20 @@ impl Core2ReferenceSession {
             let node_id = NodeId::new(index as u32);
             let value = self.execute_node(node_id, node, &values, inputs)?;
             validate_value(node_id, &value, &node.output)?;
-            values[index] = Some(value);
+            // Finish reading all operands before releasing any of them:
+            // a node may read the same input twice, or return a shared view.
+            for input in &node.inputs
+            {
+                let slot = input.get() as usize;
+                if self.last_use[slot] == index
+                {
+                    values[slot] = None;
+                }
+            }
+            if self.last_use[index] != index
+            {
+                values[index] = Some(value);
+            }
         }
 
         let mut outputs = Vec::with_capacity(self.graph.outputs().len());
@@ -628,5 +661,58 @@ mod tests {
         };
         let sum = execute_one(op, &[empty(&[0, 3])], &[1, 3]).unwrap();
         assert_eq!(sum.to_f32_vec().unwrap(), [0.; 3]);
+    }
+
+    #[test]
+    fn last_use_preserves_shared_views_repeated_operands_and_output_order() {
+        let mut g = Graph::new();
+        let x = g.add_input("x", ty(&[2, 2])).unwrap();
+        let square = g.add_node(Operation::Mul, vec![x, x], ty(&[2, 2])).unwrap();
+        let transposed = g
+            .add_node(
+                Operation::Transpose {
+                    permutation: vec![1, 0],
+                },
+                vec![square],
+                ty(&[2, 2]),
+            )
+            .unwrap();
+        let sum = g
+            .add_node(Operation::Add, vec![transposed, x], ty(&[2, 2]))
+            .unwrap();
+        let unused = g.add_node(Operation::Relu, vec![sum], ty(&[2, 2])).unwrap();
+        g.set_outputs(vec![sum, transposed, sum]).unwrap();
+        let session = Core2ReferenceSession::prepare(g, Core2Constants::new()).unwrap();
+        assert_eq!(session.last_use, [3, 2, 5, 5, unused.get() as usize]);
+        for sign in [1.0, -1.0]
+        {
+            let mut inputs = Core2Inputs::new();
+            inputs
+                .insert(x, Tensor::from_f32(vec![sign, 2., 3., 4.], [2, 2]).unwrap())
+                .unwrap();
+            let result = session.execute(&inputs).unwrap();
+            let values = result.values();
+            assert_eq!(values.len(), 3);
+            assert_eq!(values[0].0, sum);
+            assert_eq!(values[1].0, transposed);
+            assert_eq!(values[2].0, sum);
+            assert_eq!(values[0].1.to_f32_vec().unwrap(), [1. + sign, 11., 7., 20.]);
+            assert_eq!(values[1].1.to_f32_vec().unwrap(), [1., 9., 4., 16.]);
+            assert!(values[0].1.shares_storage_with(&values[2].1));
+        }
+    }
+
+    #[test]
+    fn unused_inputs_are_still_checked() {
+        let mut graph = Graph::new();
+        let x = graph.add_input("x", ty(&[])).unwrap();
+        let unused = graph.add_input("unused", ty(&[])).unwrap();
+        graph.set_outputs(vec![x]).unwrap();
+        let session = Core2ReferenceSession::prepare(graph, Core2Constants::new()).unwrap();
+        let mut inputs = Core2Inputs::new();
+        inputs.insert(x, Tensor::scalar_f32(3.)).unwrap();
+        assert!(
+            matches!(session.execute(&inputs),Err(Core2RuntimeError::MissingInput(id)) if id==unused)
+        );
     }
 }
