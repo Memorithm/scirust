@@ -99,6 +99,38 @@ impl fmt::Display for TensorError {
 
 impl std::error::Error for TensorError {}
 
+/// Read-only matrix over the last two axes of an f32 tensor.
+///
+/// Obtain a view with [`Tensor::f32_matrix`]. The view borrows the original
+/// storage, including for slices, transposes and zero-stride broadcasts.
+#[derive(Clone, Copy)]
+pub struct F32MatrixView<'a> {
+    words: &'a [[u8; 4]],
+    rows: usize,
+    cols: usize,
+    row_stride: usize,
+    col_stride: usize,
+}
+
+impl F32MatrixView<'_> {
+    /// Return the logical row and column counts, respectively.
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.rows, self.cols)
+    }
+
+    /// Read one logical element, or return `None` outside either axis.
+    #[inline]
+    pub fn get(&self, row: usize, col: usize) -> Option<f32> {
+        if row >= self.rows || col >= self.cols
+        {
+            return None;
+        }
+        // Tensor construction checked the largest reachable element offset.
+        let index = row * self.row_stride + col * self.col_stride;
+        Some(f32::from_le_bytes(self.words[index]))
+    }
+}
+
 /// Backend-neutral, dtype-aware N-dimensional tensor value.
 ///
 /// Unlike the historical [`crate::TensorND`], metadata is private and cannot be
@@ -226,6 +258,71 @@ impl Tensor {
 
     pub fn is_contiguous(&self) -> bool {
         crate::has_contiguous_strides(self.shape.dims(), self.strides.values()) == Some(true)
+    }
+
+    /// Borrow a matrix without materialising the tensor. The last two axes
+    /// are rows and columns. `batch` indexes the leading axes in logical
+    /// row-major order, so only batch zero is valid for a rank-two tensor.
+    ///
+    /// Returns [`TensorError::DTypeMismatch`] for non-f32 data,
+    /// [`TensorError::InvalidAxis`] below rank two, or
+    /// [`TensorError::ViewOutOfBounds`] for an invalid batch.
+    ///
+    /// ```
+    /// use scirust_tensor_core::Tensor;
+    /// let t = Tensor::from_f32(vec![1., 2., 3., 4., 5., 6.], [2, 3])?;
+    /// let transposed = t.transpose(0, 1)?;
+    /// let view = transposed.f32_matrix(0)?;
+    /// assert_eq!(view.dimensions(), (3, 2));
+    /// assert_eq!(view.get(1, 0), Some(2.));
+    /// assert_eq!(view.get(0, 2), None);
+    /// # Ok::<(), scirust_tensor_core::TensorError>(())
+    /// ```
+    pub fn f32_matrix(&self, mut batch: usize) -> Result<F32MatrixView<'_>, TensorError> {
+        if self.dtype != DType::F32
+        {
+            return Err(TensorError::DTypeMismatch {
+                expected: DType::F32,
+                actual: self.dtype,
+            });
+        }
+        let rank = self.rank();
+        if rank < 2
+        {
+            return Err(TensorError::InvalidAxis { axis: 1, rank });
+        }
+        let dims = self.shape.dims();
+        let strides = self.strides.values();
+        let rows = dims[rank - 2];
+        let cols = dims[rank - 1];
+        let mut start = self.offset_elements;
+        for axis in (0..rank - 2).rev()
+        {
+            if dims[axis] == 0
+            {
+                return Err(TensorError::ViewOutOfBounds);
+            }
+            // Empty matrices have no reachable addresses. Their strides need
+            // not describe representable offsets, even for a valid batch.
+            if rows != 0 && cols != 0
+            {
+                start += (batch % dims[axis]) * strides[axis];
+            }
+            batch /= dims[axis];
+        }
+        if batch != 0
+        {
+            return Err(TensorError::ViewOutOfBounds);
+        }
+        let (words, tail) = self.storage.as_chunks::<4>();
+        debug_assert!(tail.is_empty());
+        Ok(F32MatrixView {
+            words: &words[start..],
+            rows,
+            cols,
+            row_stride: strides[rank - 2],
+            col_stride: strides[rank - 1],
+        })
     }
 
     /// Return the logical tensor payload in row-major order.
@@ -822,5 +919,74 @@ mod tests {
             assert_eq!(view.logical_byte_chunks().len(), 12);
             assert_eq!(view.to_contiguous_bytes(), expected);
         }
+    }
+
+    #[test]
+    fn matrix_view_tracks_offsets_permuted_batches_and_steps() {
+        let t = Tensor::from_f32((0..120).map(|i| i as f32).collect(), [2, 3, 4, 5]).unwrap();
+        let v = t.permute(&[1, 0, 3, 2]).unwrap().slice(2, 1, 5, 2).unwrap();
+        for batch in 0..6
+        {
+            let matrix = v.f32_matrix(batch).unwrap();
+            assert_eq!(matrix.dimensions(), (2, 4));
+            for row in 0..2
+            {
+                for col in 0..4
+                {
+                    let i = (((batch % 2) * 3 + batch / 2) * 4 + col) * 5 + 1 + 2 * row;
+                    assert_eq!(matrix.get(row, col), Some(i as f32));
+                }
+            }
+            assert_eq!(matrix.get(0, 4), None);
+            assert_eq!(matrix.get(2, 0), None);
+            assert_eq!(matrix.get(usize::MAX, usize::MAX), None);
+        }
+        assert!(matches!(v.f32_matrix(6), Err(TensorError::ViewOutOfBounds)));
+    }
+
+    #[test]
+    fn matrix_view_checks_rank_dtype_empty_axes_and_virtual_batches() {
+        let scalar = Tensor::scalar_f32(-0.);
+        assert!(matches!(
+            scalar.f32_matrix(0),
+            Err(TensorError::InvalidAxis { .. })
+        ));
+        let wrong = Tensor::from_i64(vec![1], [1, 1]).unwrap();
+        assert!(matches!(
+            wrong.f32_matrix(0),
+            Err(TensorError::DTypeMismatch { .. })
+        ));
+        let huge = scalar.broadcast_to(Shape::new([usize::MAX, 1, 1])).unwrap();
+        let matrix = huge.f32_matrix(usize::MAX - 1).unwrap();
+        assert_eq!(matrix.get(0, 0).unwrap().to_bits(), (-0.0f32).to_bits());
+        assert!(matches!(
+            huge.f32_matrix(usize::MAX),
+            Err(TensorError::ViewOutOfBounds)
+        ));
+        let none = Tensor::from_f32(vec![], [0, 2, 3]).unwrap();
+        assert!(matches!(
+            none.f32_matrix(0),
+            Err(TensorError::ViewOutOfBounds)
+        ));
+        let empty = Tensor::from_f32(vec![], [2, 0, 3]).unwrap();
+        assert_eq!(empty.f32_matrix(1).unwrap().dimensions(), (0, 3));
+        let sliced = Tensor::from_f32(vec![1., 2., 3.], [3, 1, 1])
+            .unwrap()
+            .slice(2, 1, 1, 1)
+            .unwrap();
+        assert_eq!(sliced.f32_matrix(2).unwrap().get(0, 0), None);
+        assert!(matches!(
+            sliced.f32_matrix(3),
+            Err(TensorError::ViewOutOfBounds)
+        ));
+        let wide = scalar.broadcast_to(Shape::new([1, usize::MAX])).unwrap();
+        assert_eq!(
+            wide.f32_matrix(0).unwrap().get(0, usize::MAX - 1),
+            Some(-0.)
+        );
+        assert!(matches!(
+            wide.f32_matrix(1),
+            Err(TensorError::ViewOutOfBounds)
+        ));
     }
 }

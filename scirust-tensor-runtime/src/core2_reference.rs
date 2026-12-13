@@ -157,6 +157,9 @@ pub struct Core2ReferenceSession {
     constants: Core2Constants,
     // Index of the last consuming node. Outputs live until extraction.
     last_use: Vec<usize>,
+    // At these ReLU nodes the matrix input is needed only as a sign test
+    // after this step. Its slot can share the activation's storage.
+    share_relu: Vec<bool>,
 }
 
 impl Core2ReferenceSession {
@@ -180,21 +183,45 @@ impl Core2ReferenceSession {
         // Validation guarantees topological order. Unused values expire as
         // soon as they have been computed and checked, including dead inputs.
         let mut last_use: Vec<_> = (0..graph.nodes().len()).collect();
+        let mut last_full_read = last_use.clone();
         for (index, node) in graph.nodes().iter().enumerate()
         {
-            for input in &node.inputs
+            for (position, input) in node.inputs.iter().enumerate()
             {
-                last_use[input.get() as usize] = index;
+                let slot = input.get() as usize;
+                last_use[slot] = index;
+                // Only the primal argument of ReluGrad observes just x > 0.
+                // Its tangent argument must retain the exact original bits.
+                if position != 0 || !matches!(node.operation, Operation::ReluGrad)
+                {
+                    last_full_read[slot] = index;
+                }
             }
         }
         for output in graph.outputs()
         {
-            last_use[output.get() as usize] = graph.nodes().len();
+            let slot = output.get() as usize;
+            last_use[slot] = graph.nodes().len();
+            last_full_read[slot] = graph.nodes().len();
+        }
+        let mut share_relu = vec![false; graph.nodes().len()];
+        for (index, node) in graph.nodes().iter().enumerate()
+        {
+            if matches!(node.operation, Operation::Relu) && last_use[index] > index
+            {
+                let input = node.inputs[0].get() as usize;
+                share_relu[index] = matches!(
+                    graph.nodes()[input].operation,
+                    Operation::MatMul | Operation::BatchMatMul
+                ) && last_full_read[input] == index
+                    && last_use[input] > index;
+            }
         }
         Ok(Self {
             graph,
             constants,
             last_use,
+            share_relu,
         })
     }
 
@@ -219,6 +246,12 @@ impl Core2ReferenceSession {
                 {
                     values[slot] = None;
                 }
+            }
+            if self.share_relu[index]
+            {
+                // max(x, 0) > 0 iff x > 0, including NaNs and signed zeros.
+                // No remaining read of this slot can observe any other bits.
+                values[node.inputs[0].get() as usize] = Some(value.clone());
             }
             if self.last_use[index] != index
             {
@@ -296,8 +329,7 @@ impl Core2ReferenceSession {
                     TensorDevice::Host,
                 )?)
             },
-            Operation::MatMul => matmul_f32(values, node, false),
-            Operation::BatchMatMul => matmul_f32(values, node, true),
+            Operation::MatMul | Operation::BatchMatMul => matmul_f32(values, node),
             Operation::Reshape { shape } =>
             {
                 let input = value_at(values, node.inputs[0])?;
@@ -433,11 +465,7 @@ fn binary_f32(
     )
 }
 
-fn matmul_f32(
-    values: &[Option<Tensor>],
-    node: &Node,
-    batched: bool,
-) -> Result<Tensor, Core2RuntimeError> {
+fn matmul_f32(values: &[Option<Tensor>], node: &Node) -> Result<Tensor, Core2RuntimeError> {
     let lhs_tensor = value_at(values, node.inputs[0])?;
     let rhs_tensor = value_at(values, node.inputs[1])?;
     let count = checked_f32_count(&node.output.shape)?;
@@ -455,36 +483,50 @@ fn matmul_f32(
             TensorDevice::Host,
         )?);
     }
-    let lhs = lhs_tensor.to_f32_vec()?;
-    let rhs = rhs_tensor.to_f32_vec()?;
-    let batches = if batched
-    {
-        lhs_dims[..rank - 2].iter().copied().product()
-    }
-    else
-    {
-        1
-    };
-    let mut output = vec![0.0f32; count];
+    // Retain the reference evaluator's operand limits. Even a small output
+    // can otherwise entail an effectively unbounded virtual contraction.
+    checked_f32_count(lhs_tensor.shape())?;
+    checked_f32_count(rhs_tensor.shape())?;
+    // The verified output shape is [..batch, m, n] and is nonempty here.
+    let batches = count / m / n;
+    let mut bytes = Vec::with_capacity(count * size_of::<f32>());
+    const COLS: usize = 16;
     for batch in 0..batches
     {
-        let lhs_base = batch * m * k;
-        let rhs_base = batch * k * n;
-        let out_base = batch * m * n;
+        let lhs = lhs_tensor.f32_matrix(batch)?;
+        let rhs = rhs_tensor.f32_matrix(batch)?;
         for row in 0..m
         {
-            for col in 0..n
+            for start in (0..n).step_by(COLS)
             {
-                let mut sum = 0.0f32;
+                // Reuse a left element across columns while retaining the
+                // original increasing inner order for every dot product.
+                let mut sums = [0.0f32; COLS];
+                let block = &mut sums[..(n - start).min(COLS)];
                 for inner in 0..k
                 {
-                    sum += lhs[lhs_base + row * k + inner] * rhs[rhs_base + inner * n + col];
+                    let a = lhs.get(row, inner).ok_or(TensorError::ViewOutOfBounds)?;
+                    for (j, sum) in block.iter_mut().enumerate()
+                    {
+                        let b = rhs
+                            .get(inner, start + j)
+                            .ok_or(TensorError::ViewOutOfBounds)?;
+                        *sum += a * b;
+                    }
                 }
-                output[out_base + row * n + col] = sum;
+                for &sum in block.iter()
+                {
+                    bytes.extend_from_slice(&sum.to_le_bytes());
+                }
             }
         }
     }
-    Ok(Tensor::from_f32(output, node.output.shape.dims().to_vec())?)
+    Ok(Tensor::from_bytes(
+        bytes,
+        DType::F32,
+        node.output.shape.clone(),
+        TensorDevice::Host,
+    )?)
 }
 
 fn reduce_sum_to_f32(input: &Tensor, target: &Shape) -> Result<Tensor, Core2RuntimeError> {
@@ -909,5 +951,196 @@ mod tests {
             }
         }
         assert_eq!((weight, intercept), (2. - 2. / 256., 1. - 1. / 256.));
+    }
+
+    #[test]
+    fn matrix_products_preserve_dot_order_across_column_blocks() {
+        let lhs = Tensor::from_f32(vec![1e20, -1e20, 1., 1., 1., -1.], [2, 3]).unwrap();
+        for n in [1, 15, 16, 17, 31, 32, 33]
+        {
+            let storage: Vec<_> = (0..n).flat_map(|i| [99., 1., 1., i as f32, -99.]).collect();
+            let rhs = Tensor::from_f32(storage, [n, 5])
+                .unwrap()
+                .slice(1, 1, 4, 1)
+                .unwrap()
+                .transpose(0, 1)
+                .unwrap();
+            let result = execute_one(Operation::MatMul, &[lhs.clone(), rhs], &[2, n]).unwrap();
+            // The first two terms cancel before adding the third.
+            let expected: Vec<_> = (0..n)
+                .map(|i| i as f32)
+                .chain((0..n).map(|i| 2. - i as f32))
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            assert_eq!(result.to_contiguous_bytes(), expected);
+        }
+    }
+
+    #[test]
+    fn batch_product_and_gradients_match_independent_integer_loops() {
+        // Permute the two leading axes, step through a nonzero offset, and
+        // broadcast the RHS. The reverse pass transposes both matrix views.
+        let mut graph = Graph::new();
+        let x = graph.add_input("x", ty(&[3, 2, 2, 4])).unwrap();
+        let w = graph.add_input("w", ty(&[3, 2, 4, 17])).unwrap();
+        let y = graph
+            .add_node(Operation::BatchMatMul, vec![x, w], ty(&[3, 2, 2, 17]))
+            .unwrap();
+        graph.set_outputs(vec![y]).unwrap();
+        let mut vjp = scirust_tensor_ir::vjp(&graph, y, &[x, w]).unwrap();
+        vjp.graph
+            .set_outputs(vec![vjp.primal_output, vjp.gradients[0], vjp.gradients[1]])
+            .unwrap();
+        let session = Core2ReferenceSession::prepare(vjp.graph, Core2Constants::new()).unwrap();
+
+        let a = |i: usize| (i % 13) as i32 - 6;
+        let b = |i: usize| (i % 11) as i32 - 5;
+        let q = |i: usize| (i % 7) as i32 - 3;
+        let lhs = Tensor::from_f32((0..96).map(|i| a(i) as f32).collect(), [2, 3, 2, 8])
+            .unwrap()
+            .slice(3, 1, 8, 2)
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let rhs = Tensor::from_f32((0..68).map(|i| b(i) as f32).collect(), [4, 17])
+            .unwrap()
+            .broadcast_to(Shape::new([3, 2, 4, 17]))
+            .unwrap();
+        let cot = Tensor::from_f32((0..204).map(|i| q(i) as f32).collect(), [3, 2, 2, 17]).unwrap();
+        let mut inputs = Core2Inputs::new();
+        inputs.insert(x, lhs).unwrap();
+        inputs.insert(w, rhs).unwrap();
+        inputs.insert(vjp.cotangent_input, cot).unwrap();
+        let result = session.execute(&inputs).unwrap();
+        let mut expected = vec![0i32; 204];
+        let mut dx = vec![0i32; 48];
+        let mut dw = vec![0i32; 408];
+        for batch in 0..6
+        {
+            let original = (batch % 2) * 3 + batch / 2;
+            for row in 0..2
+            {
+                for col in 0..17
+                {
+                    let pos = (batch * 2 + row) * 17 + col;
+                    for k in 0..4
+                    {
+                        let lhs = a((original * 2 + row) * 8 + 2 * k + 1);
+                        let rhs = b(k * 17 + col);
+                        expected[pos] += lhs * rhs;
+                        dx[(batch * 2 + row) * 4 + k] += q(pos) * rhs;
+                        dw[(batch * 4 + k) * 17 + col] += q(pos) * lhs;
+                    }
+                }
+            }
+        }
+        assert_eq!(result.values().len(), 3);
+        for ((_, actual), reference) in result.values().iter().zip([expected, dx, dw])
+        {
+            assert!(
+                actual
+                    .to_f32_vec()
+                    .unwrap()
+                    .into_iter()
+                    .eq(reference.into_iter().map(|n| n as f32))
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_virtual_dot_is_rejected_even_for_a_scalar_sized_result() {
+        let lhs = Tensor::scalar_f32(1.)
+            .broadcast_to(Shape::new([1, TOO_MANY]))
+            .unwrap();
+        let rhs = lhs.transpose(0, 1).unwrap();
+        assert_eq!(
+            execute_one(Operation::MatMul, &[lhs, rhs], &[1, 1]),
+            Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
+        );
+    }
+
+    #[test]
+    fn relu_shares_only_when_the_product_is_read_as_a_gate() {
+        for batched in [false, true]
+        {
+            let dims = if batched { vec![1, 1, 6] } else { vec![1, 6] };
+            let left = if batched { vec![1, 1, 1] } else { vec![1, 1] };
+            let mut g = Graph::new();
+            let x = g.add_input("x", ty(&left)).unwrap();
+            let w = g.add_input("w", ty(&dims)).unwrap();
+            let t = g.add_input("t", ty(&dims)).unwrap();
+            let op = if batched
+            {
+                Operation::BatchMatMul
+            }
+            else
+            {
+                Operation::MatMul
+            };
+            let z = g.add_node(op, vec![x, w], ty(&dims)).unwrap();
+            let h = g.add_node(Operation::Relu, vec![z], ty(&dims)).unwrap();
+            let dx = g
+                .add_node(Operation::ReluGrad, vec![z, t], ty(&dims))
+                .unwrap();
+            let dx2 = g
+                .add_node(Operation::ReluGrad, vec![z, dx], ty(&dims))
+                .unwrap();
+            let mut inputs = Core2Inputs::new();
+            inputs
+                .insert(x, Tensor::from_f32(vec![1.], left).unwrap())
+                .unwrap();
+            inputs
+                .insert(
+                    w,
+                    Tensor::from_f32(
+                        vec![-2., -0., 0., f32::NAN, 3., f32::INFINITY],
+                        dims.clone(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            inputs
+                .insert(
+                    t,
+                    Tensor::from_f32(vec![1., 1., 1., 1., -0., -3.], dims.clone()).unwrap(),
+                )
+                .unwrap();
+            g.set_outputs(vec![h, dx, dx2]).unwrap();
+            let session = Core2ReferenceSession::prepare(g.clone(), Core2Constants::new()).unwrap();
+            assert!(session.share_relu[h.get() as usize]);
+            let result = session.execute(&inputs).unwrap();
+            let expected: Vec<_> = [0.0f32, 0., 0., 0., -0., -3.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            for id in [dx, dx2]
+            {
+                assert_eq!(result.get(id).unwrap().to_contiguous_bytes(), expected);
+            }
+
+            // Returning the original matrix forbids replacing its contents.
+            g.set_outputs(vec![h, dx, z]).unwrap();
+            let session = Core2ReferenceSession::prepare(g.clone(), Core2Constants::new()).unwrap();
+            assert!(!session.share_relu[h.get() as usize]);
+            let original = session
+                .execute(&inputs)
+                .unwrap()
+                .get(z)
+                .unwrap()
+                .to_f32_vec()
+                .unwrap();
+            assert_eq!(original[0], -2.);
+            assert!(original[3].is_nan());
+
+            // A second use as a tangent must see negative entries unchanged.
+            let pass = g
+                .add_node(Operation::ReluGrad, vec![t, z], ty(&dims))
+                .unwrap();
+            g.set_outputs(vec![h, dx, pass]).unwrap();
+            let session = Core2ReferenceSession::prepare(g, Core2Constants::new()).unwrap();
+            assert!(!session.share_relu[h.get() as usize]);
+            let result = session.execute(&inputs).unwrap();
+            assert_eq!(result.get(pass).unwrap().to_f32_vec().unwrap()[0], -2.);
+        }
     }
 }
