@@ -1,6 +1,6 @@
 use std::fmt;
 
-use scirust_tensor_core::{Tensor, TensorDevice, TensorError};
+use scirust_tensor_core::{Strides, Tensor, TensorDevice, TensorError};
 use scirust_tensor_ir::{
     ConstantId, DType, Graph, GraphError, Node, NodeId, Operation, SemanticError, Shape,
     TensorType, validate_semantics,
@@ -254,7 +254,7 @@ impl Core2ReferenceSession {
                 TensorDevice::Host,
             )?),
             Operation::OnesLike => Ok(Tensor::from_f32(
-                vec![1.0; checked_elements(&node.output)],
+                vec![1.0; checked_f32_count(&node.output.shape)?],
                 node.output.shape.dims().to_vec(),
             )?),
             Operation::MatMul => matmul_f32(values, node, false),
@@ -328,10 +328,17 @@ fn validate_value(node: NodeId, tensor: &Tensor, ty: &TensorType) -> Result<(), 
     Ok(())
 }
 
-fn checked_elements(ty: &TensorType) -> usize {
-    ty.shape
+// Shape validation alone cannot guarantee a materialisable result. A
+// broadcast can be virtual and an empty contraction can have a large output.
+fn checked_f32_count(shape: &Shape) -> Result<usize, TensorError> {
+    let count = shape
         .checked_num_elements()
-        .expect("validated graph shape must fit usize")
+        .map_err(|_| TensorError::ShapeOverflow)?;
+    if count > isize::MAX as usize / size_of::<f32>()
+    {
+        return Err(TensorError::ShapeOverflow);
+    }
+    Ok(count)
 }
 
 fn unary_f32(
@@ -369,14 +376,23 @@ fn matmul_f32(
 ) -> Result<Tensor, Core2RuntimeError> {
     let lhs_tensor = value_at(values, node.inputs[0])?;
     let rhs_tensor = value_at(values, node.inputs[1])?;
-    let lhs = lhs_tensor.to_f32_vec()?;
-    let rhs = rhs_tensor.to_f32_vec()?;
+    let count = checked_f32_count(&node.output.shape)?;
     let lhs_dims = lhs_tensor.shape().dims();
     let rhs_dims = rhs_tensor.shape().dims();
     let rank = lhs_dims.len();
     let m = lhs_dims[rank - 2];
     let k = lhs_dims[rank - 1];
     let n = rhs_dims[rank - 1];
+    if count == 0 || k == 0
+    {
+        return Ok(Tensor::zeros(
+            DType::F32,
+            node.output.shape.clone(),
+            TensorDevice::Host,
+        )?);
+    }
+    let lhs = lhs_tensor.to_f32_vec()?;
+    let rhs = rhs_tensor.to_f32_vec()?;
     let batches = if batched
     {
         lhs_dims[..rank - 2].iter().copied().product()
@@ -385,7 +401,7 @@ fn matmul_f32(
     {
         1
     };
-    let mut output = vec![0.0f32; batches * m * n];
+    let mut output = vec![0.0f32; count];
     for batch in 0..batches
     {
         let lhs_base = batch * m * k;
@@ -410,10 +426,10 @@ fn matmul_f32(
 fn reduce_sum_to_f32(input: &Tensor, target: &Shape) -> Result<Tensor, Core2RuntimeError> {
     let source_dims = input.shape().dims();
     let target_dims = target.dims();
+    let target_elements = checked_f32_count(target)?;
+    let target_strides = Strides::contiguous(target).map_err(|_| TensorError::ShapeOverflow)?;
     let source = input.to_f32_vec()?;
-    let target_elements: usize = target_dims.iter().copied().product();
     let mut output = vec![0.0f32; target_elements];
-    let target_strides = contiguous_strides(target_dims);
     let rank_delta = source_dims.len() - target_dims.len();
 
     for (linear, value) in source.into_iter().enumerate()
@@ -436,25 +452,13 @@ fn reduce_sum_to_f32(input: &Tensor, target: &Shape) -> Result<Tensor, Core2Runt
                 {
                     coordinate
                 };
-                target_offset += target_coordinate * target_strides[target_axis];
+                target_offset += target_coordinate * target_strides.values()[target_axis];
             }
         }
         output[target_offset] += value;
     }
 
     Ok(Tensor::from_f32(output, target_dims.to_vec())?)
-}
-
-fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
-    let mut strides = vec![1usize; shape.len()];
-    if shape.len() > 1
-    {
-        for axis in (0..shape.len() - 1).rev()
-        {
-            strides[axis] = strides[axis + 1] * shape[axis + 1];
-        }
-    }
-    strides
 }
 
 #[cfg(test)]
@@ -522,5 +526,107 @@ mod tests {
             outputs.get(out).unwrap().to_f32_vec().unwrap(),
             vec![17., 53.]
         );
+    }
+
+    fn execute_one(
+        op: Operation,
+        inputs: &[Tensor],
+        shape: &[usize],
+    ) -> Result<Tensor, Core2RuntimeError> {
+        let mut graph = Graph::new();
+        let mut values = Core2Inputs::new();
+        let mut nodes = Vec::new();
+        for (index, input) in inputs.iter().enumerate()
+        {
+            let node = graph
+                .add_input(format!("x{index}"), ty(input.shape().dims()))
+                .unwrap();
+            values.insert(node, input.clone()).unwrap();
+            nodes.push(node);
+        }
+        let out = graph.add_node(op, nodes, ty(shape)).unwrap();
+        graph.set_outputs(vec![out]).unwrap();
+        let session = Core2ReferenceSession::prepare(graph, Core2Constants::new()).unwrap();
+        Ok(session.execute(&values)?.get(out).unwrap().clone())
+    }
+
+    fn empty(dims: &[usize]) -> Tensor {
+        Tensor::from_f32(Vec::new(), dims.to_vec()).unwrap()
+    }
+
+    const TOO_MANY: usize = isize::MAX as usize / 4 + 1;
+
+    #[test]
+    fn oversized_ones_like_rejects_virtual_length() {
+        let shape = [TOO_MANY];
+        let input = Tensor::scalar_f32(3.)
+            .broadcast_to(Shape::new(shape))
+            .unwrap();
+        assert_eq!(
+            execute_one(Operation::OnesLike, &[input], &shape),
+            Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
+        );
+    }
+
+    #[test]
+    fn oversized_product_rejects_empty_inner_axis_before_allocation() {
+        for m in [TOO_MANY, usize::MAX]
+        {
+            assert_eq!(
+                execute_one(
+                    Operation::MatMul,
+                    &[empty(&[m, 0]), empty(&[0, 2])],
+                    &[m, 2]
+                ),
+                Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
+            );
+        }
+        assert_eq!(
+            execute_one(
+                Operation::BatchMatMul,
+                &[empty(&[2, TOO_MANY, 0]), empty(&[2, 0, 1])],
+                &[2, TOO_MANY, 1]
+            ),
+            Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
+        );
+    }
+
+    #[test]
+    fn oversized_reduction_checks_the_target_even_if_the_source_is_empty() {
+        let dims = [1, TOO_MANY];
+        let op = Operation::ReduceSumTo {
+            shape: Shape::new(dims),
+        };
+        assert_eq!(
+            execute_one(op, &[empty(&[0, TOO_MANY])], &dims),
+            Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
+        );
+    }
+
+    #[test]
+    fn zero_width_product_does_not_expand_a_virtual_operand() {
+        let lhs = Tensor::scalar_f32(3.)
+            .broadcast_to(Shape::new([TOO_MANY, 1]))
+            .unwrap();
+        let product =
+            execute_one(Operation::MatMul, &[lhs, empty(&[1, 0])], &[TOO_MANY, 0]).unwrap();
+        assert_eq!(product.shape().dims(), &[TOO_MANY, 0]);
+        assert_eq!(product.numel(), 0);
+    }
+
+    #[test]
+    fn empty_contractions_still_return_the_additive_identity() {
+        let result = execute_one(
+            Operation::MatMul,
+            &[empty(&[2, 0]), empty(&[0, 3])],
+            &[2, 3],
+        )
+        .unwrap();
+        assert_eq!(result.to_f32_vec().unwrap(), [0.; 6]);
+        let op = Operation::ReduceSumTo {
+            shape: Shape::new([1, 3]),
+        };
+        let sum = execute_one(op, &[empty(&[0, 3])], &[1, 3]).unwrap();
+        assert_eq!(sum.to_f32_vec().unwrap(), [0.; 3]);
     }
 }
