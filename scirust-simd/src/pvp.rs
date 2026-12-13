@@ -400,7 +400,11 @@ impl PvpBitplanesV1 {
     /// Transpose canonical gate-major packed bits into address-major PVP words.
     ///
     /// Gate-major input shape is `[G, ceil(K/64)] u64`; address-major output
-    /// shape is `[K, ceil(G/64)] u64`.
+    /// shape is `[K, ceil(G/64)] u64`. Only the output is heap allocated.
+    ///
+    /// # Errors
+    ///
+    /// Rejects incorrect length, overflow or nonzero input padding before conversion.
     pub fn from_gate_major_words(
         layout: PvpLayoutV1,
         gate_major: &[u64],
@@ -408,49 +412,30 @@ impl PvpBitplanesV1 {
         validate_gate_major_storage(layout, gate_major)?;
 
         let mut output = Self::zeroed(layout);
-        for gate in 0..layout.gates()
-        {
-            let source_base = gate
-                .checked_mul(layout.address_words_per_gate())
-                .ok_or(PvpError::SizeOverflow)?;
-            for address in 0..layout.addresses()
-            {
-                let source_word = gate_major[source_base + address / PVP_WORD_BITS];
-                if source_word & (1_u64 << (address % PVP_WORD_BITS)) != 0
-                {
-                    let target_word = layout.word_index(address, gate / PVP_WORD_BITS)?;
-                    output.words[target_word] |= 1_u64 << (gate % PVP_WORD_BITS);
-                }
-            }
-        }
+        transpose_packed(
+            gate_major,
+            &mut output.words,
+            layout.gates(),
+            layout.addresses(),
+        );
         Ok(output)
     }
 
     /// Transpose this address-major PVP buffer back to canonical gate-major
-    /// packed storage.
+    /// packed storage. Only the output is heap allocated.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on nonzero padding or overflow of the output length.
     pub fn to_gate_major_words(&self) -> Result<Vec<u64>, PvpError> {
         self.validate_padding_zero()?;
         let mut output = vec![0_u64; self.layout.gate_major_storage_words()?];
-
-        for address in 0..self.layout.addresses()
-        {
-            let row_base = address
-                .checked_mul(self.layout.gate_words_per_address())
-                .ok_or(PvpError::SizeOverflow)?;
-            for gate in 0..self.layout.gates()
-            {
-                if self.words[row_base + gate / PVP_WORD_BITS] & (1_u64 << (gate % PVP_WORD_BITS))
-                    != 0
-                {
-                    let target = gate
-                        .checked_mul(self.layout.address_words_per_gate())
-                        .and_then(|base| base.checked_add(address / PVP_WORD_BITS))
-                        .ok_or(PvpError::SizeOverflow)?;
-                    output[target] |= 1_u64 << (address % PVP_WORD_BITS);
-                }
-            }
-        }
-
+        transpose_packed(
+            &self.words,
+            &mut output,
+            self.layout.addresses(),
+            self.layout.gates(),
+        );
         Ok(output)
     }
 
@@ -520,6 +505,86 @@ impl PvpBitplanesV1 {
             }
         }
         Ok(())
+    }
+}
+
+// Both callers validate the input length and padding and supply a zeroed
+// output. Their checked storage products bound the row offsets below.
+fn transpose_packed(src: &[u64], dst: &mut [u64], rows: usize, cols: usize) {
+    let src_stride = cols.div_ceil(PVP_WORD_BITS);
+    let dst_stride = rows.div_ceil(PVP_WORD_BITS);
+    debug_assert_eq!(src.len(), rows * src_stride);
+    debug_assert_eq!(dst.len(), cols * dst_stride);
+
+    // Keep thin matrices proportional to their logical dimensions.
+    if rows < 16 || cols < 16
+    {
+        for (row, words) in src.chunks_exact(src_stride).enumerate()
+        {
+            for (block, &word) in words.iter().enumerate()
+            {
+                let mut bits = word;
+                while bits != 0
+                {
+                    let col = block * PVP_WORD_BITS + bits.trailing_zeros() as usize;
+                    dst[col * dst_stride + row / PVP_WORD_BITS] |= 1 << (row % PVP_WORD_BITS);
+                    bits &= bits - 1;
+                }
+            }
+        }
+        return;
+    }
+
+    // One word from each source row forms a 64 x 64 tile. Missing rows
+    // are zero, so the last output word has canonical high bits.
+    for (out_word, row) in (0..rows).step_by(PVP_WORD_BITS).enumerate()
+    {
+        let height = (rows - row).min(PVP_WORD_BITS);
+        for (in_word, col) in (0..cols).step_by(PVP_WORD_BITS).enumerate()
+        {
+            let width = (cols - col).min(PVP_WORD_BITS);
+            let mut tile = [0_u64; PVP_WORD_BITS];
+            let mut populated = 0;
+            for (i, slot) in tile[..height].iter_mut().enumerate()
+            {
+                *slot = src[(row + i) * src_stride + in_word];
+                populated |= *slot;
+            }
+            if populated == 0
+            {
+                continue;
+            }
+            transpose_tile(&mut tile);
+            for (i, &word) in tile[..width].iter().enumerate()
+            {
+                dst[(col + i) * dst_stride + out_word] = word;
+            }
+        }
+    }
+}
+
+// For each bit of the 6-bit coordinates, swap that row bit with the
+// corresponding column bit. Low column numbers live at the LSB.
+fn transpose_tile(tile: &mut [u64; PVP_WORD_BITS]) {
+    for (shift, mask) in [
+        (1, 0x5555_5555_5555_5555_u64),
+        (2, 0x3333_3333_3333_3333),
+        (4, 0x0f0f_0f0f_0f0f_0f0f),
+        (8, 0x00ff_00ff_00ff_00ff),
+        (16, 0x0000_ffff_0000_ffff),
+        (32, 0x0000_0000_ffff_ffff),
+    ]
+    {
+        for pair in tile.chunks_exact_mut(2 * shift)
+        {
+            let (lo, hi) = pair.split_at_mut(shift);
+            for (a, b) in lo.iter_mut().zip(hi)
+            {
+                let diff = ((*a >> shift) ^ *b) & mask;
+                *a ^= diff << shift;
+                *b ^= diff;
+            }
+        }
     }
 }
 
@@ -963,6 +1028,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn transpose_maps_every_singleton_to_its_exact_coordinate() {
+        for row in 0..64
+        {
+            for col in 0..64
+            {
+                let mut tile = [0_u64; 64];
+                tile[row] = 1 << col;
+                transpose_tile(&mut tile);
+                let mut expected = [0_u64; 64];
+                expected[col] = 1 << row;
+                assert_eq!(tile, expected, "row={row}, col={col}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_transpose_directions_match_independently_packed_rectangles() {
+        // Construct both layouts directly. A round trip alone could mask a
+        // consistent row/column reversal in the two directions.
+        for addresses in [1, 8, 16, 32, 64, 128, 256]
+        {
+            for gates in [1, 7, 15, 16, 17, 63, 64, 65, 127, 128, 129, 193]
+            {
+                let layout = PvpLayoutV1::new(addresses, gates).unwrap();
+                let mut source = vec![0_u64; layout.gate_major_storage_words().unwrap()];
+                let mut expected = vec![0_u64; layout.storage_words()];
+                for g in 0..gates
+                {
+                    for a in 0..addresses
+                    {
+                        if (g * 31 + a * 7 + (g ^ a)) % 13 < 5
+                        {
+                            source[g * addresses.div_ceil(64) + a / 64] |= 1 << (a % 64);
+                            expected[a * gates.div_ceil(64) + g / 64] |= 1 << (g % 64);
+                        }
+                    }
+                }
+                let actual = PvpBitplanesV1::from_gate_major_words(layout, &source).unwrap();
+                assert_eq!(actual.words(), expected);
+                let packed = PvpBitplanesV1::from_words(layout, expected).unwrap();
+                assert_eq!(packed.to_gate_major_words().unwrap(), source);
+            }
+        }
+    }
+
+    #[test]
+    fn large_sparse_bank_keeps_empty_tiles_and_tail_zero() {
+        let layout = PvpLayoutV1::new(1024, 25_000).unwrap();
+        let mut source = vec![0_u64; 25_000 * 16];
+        let mut expected = vec![0_u64; 1024 * 391];
+        for (g, a) in [(0, 0), (63, 64), (64, 63), (24_999, 1023)]
+        {
+            source[g * 16 + a / 64] |= 1 << (a % 64);
+            expected[a * 391 + g / 64] |= 1 << (g % 64);
+        }
+        let packed = PvpBitplanesV1::from_gate_major_words(layout, &source).unwrap();
+        assert_eq!(packed.words(), expected);
+        assert_eq!(packed.to_gate_major_words().unwrap(), source);
     }
 
     #[test]
