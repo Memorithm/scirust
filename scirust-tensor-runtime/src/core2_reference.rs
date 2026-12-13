@@ -296,8 +296,7 @@ impl Core2ReferenceSession {
                     TensorDevice::Host,
                 )?)
             },
-            Operation::MatMul => matmul_f32(values, node, false),
-            Operation::BatchMatMul => matmul_f32(values, node, true),
+            Operation::MatMul | Operation::BatchMatMul => matmul_f32(values, node),
             Operation::Reshape { shape } =>
             {
                 let input = value_at(values, node.inputs[0])?;
@@ -433,11 +432,7 @@ fn binary_f32(
     )
 }
 
-fn matmul_f32(
-    values: &[Option<Tensor>],
-    node: &Node,
-    batched: bool,
-) -> Result<Tensor, Core2RuntimeError> {
+fn matmul_f32(values: &[Option<Tensor>], node: &Node) -> Result<Tensor, Core2RuntimeError> {
     let lhs_tensor = value_at(values, node.inputs[0])?;
     let rhs_tensor = value_at(values, node.inputs[1])?;
     let count = checked_f32_count(&node.output.shape)?;
@@ -455,36 +450,50 @@ fn matmul_f32(
             TensorDevice::Host,
         )?);
     }
-    let lhs = lhs_tensor.to_f32_vec()?;
-    let rhs = rhs_tensor.to_f32_vec()?;
-    let batches = if batched
-    {
-        lhs_dims[..rank - 2].iter().copied().product()
-    }
-    else
-    {
-        1
-    };
-    let mut output = vec![0.0f32; count];
+    // Retain the reference evaluator's operand limits. Even a small output
+    // can otherwise entail an effectively unbounded virtual contraction.
+    checked_f32_count(lhs_tensor.shape())?;
+    checked_f32_count(rhs_tensor.shape())?;
+    // The verified output shape is [..batch, m, n] and is nonempty here.
+    let batches = count / m / n;
+    let mut bytes = Vec::with_capacity(count * size_of::<f32>());
+    const COLS: usize = 16;
     for batch in 0..batches
     {
-        let lhs_base = batch * m * k;
-        let rhs_base = batch * k * n;
-        let out_base = batch * m * n;
+        let lhs = lhs_tensor.f32_matrix(batch)?;
+        let rhs = rhs_tensor.f32_matrix(batch)?;
         for row in 0..m
         {
-            for col in 0..n
+            for start in (0..n).step_by(COLS)
             {
-                let mut sum = 0.0f32;
+                // Reuse a left element across columns while retaining the
+                // original increasing inner order for every dot product.
+                let mut sums = [0.0f32; COLS];
+                let block = &mut sums[..(n - start).min(COLS)];
                 for inner in 0..k
                 {
-                    sum += lhs[lhs_base + row * k + inner] * rhs[rhs_base + inner * n + col];
+                    let a = lhs.get(row, inner).ok_or(TensorError::ViewOutOfBounds)?;
+                    for (j, sum) in block.iter_mut().enumerate()
+                    {
+                        let b = rhs
+                            .get(inner, start + j)
+                            .ok_or(TensorError::ViewOutOfBounds)?;
+                        *sum += a * b;
+                    }
                 }
-                output[out_base + row * n + col] = sum;
+                for &sum in block.iter()
+                {
+                    bytes.extend_from_slice(&sum.to_le_bytes());
+                }
             }
         }
     }
-    Ok(Tensor::from_f32(output, node.output.shape.dims().to_vec())?)
+    Ok(Tensor::from_bytes(
+        bytes,
+        DType::F32,
+        node.output.shape.clone(),
+        TensorDevice::Host,
+    )?)
 }
 
 fn reduce_sum_to_f32(input: &Tensor, target: &Shape) -> Result<Tensor, Core2RuntimeError> {
@@ -909,5 +918,111 @@ mod tests {
             }
         }
         assert_eq!((weight, intercept), (2. - 2. / 256., 1. - 1. / 256.));
+    }
+
+    #[test]
+    fn matrix_products_preserve_dot_order_across_column_blocks() {
+        let lhs = Tensor::from_f32(vec![1e20, -1e20, 1., 1., 1., -1.], [2, 3]).unwrap();
+        for n in [1, 15, 16, 17, 31, 32, 33]
+        {
+            let storage: Vec<_> = (0..n).flat_map(|i| [99., 1., 1., i as f32, -99.]).collect();
+            let rhs = Tensor::from_f32(storage, [n, 5])
+                .unwrap()
+                .slice(1, 1, 4, 1)
+                .unwrap()
+                .transpose(0, 1)
+                .unwrap();
+            let result = execute_one(Operation::MatMul, &[lhs.clone(), rhs], &[2, n]).unwrap();
+            // The first two terms cancel before adding the third.
+            let expected: Vec<_> = (0..n)
+                .map(|i| i as f32)
+                .chain((0..n).map(|i| 2. - i as f32))
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            assert_eq!(result.to_contiguous_bytes(), expected);
+        }
+    }
+
+    #[test]
+    fn batch_product_and_gradients_match_independent_integer_loops() {
+        // Permute the two leading axes, step through a nonzero offset, and
+        // broadcast the RHS. The reverse pass transposes both matrix views.
+        let mut graph = Graph::new();
+        let x = graph.add_input("x", ty(&[3, 2, 2, 4])).unwrap();
+        let w = graph.add_input("w", ty(&[3, 2, 4, 17])).unwrap();
+        let y = graph
+            .add_node(Operation::BatchMatMul, vec![x, w], ty(&[3, 2, 2, 17]))
+            .unwrap();
+        graph.set_outputs(vec![y]).unwrap();
+        let mut vjp = scirust_tensor_ir::vjp(&graph, y, &[x, w]).unwrap();
+        vjp.graph
+            .set_outputs(vec![vjp.primal_output, vjp.gradients[0], vjp.gradients[1]])
+            .unwrap();
+        let session = Core2ReferenceSession::prepare(vjp.graph, Core2Constants::new()).unwrap();
+
+        let a = |i: usize| (i % 13) as i32 - 6;
+        let b = |i: usize| (i % 11) as i32 - 5;
+        let q = |i: usize| (i % 7) as i32 - 3;
+        let lhs = Tensor::from_f32((0..96).map(|i| a(i) as f32).collect(), [2, 3, 2, 8])
+            .unwrap()
+            .slice(3, 1, 8, 2)
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let rhs = Tensor::from_f32((0..68).map(|i| b(i) as f32).collect(), [4, 17])
+            .unwrap()
+            .broadcast_to(Shape::new([3, 2, 4, 17]))
+            .unwrap();
+        let cot = Tensor::from_f32((0..204).map(|i| q(i) as f32).collect(), [3, 2, 2, 17]).unwrap();
+        let mut inputs = Core2Inputs::new();
+        inputs.insert(x, lhs).unwrap();
+        inputs.insert(w, rhs).unwrap();
+        inputs.insert(vjp.cotangent_input, cot).unwrap();
+        let result = session.execute(&inputs).unwrap();
+        let mut expected = vec![0i32; 204];
+        let mut dx = vec![0i32; 48];
+        let mut dw = vec![0i32; 408];
+        for batch in 0..6
+        {
+            let original = (batch % 2) * 3 + batch / 2;
+            for row in 0..2
+            {
+                for col in 0..17
+                {
+                    let pos = (batch * 2 + row) * 17 + col;
+                    for k in 0..4
+                    {
+                        let lhs = a((original * 2 + row) * 8 + 2 * k + 1);
+                        let rhs = b(k * 17 + col);
+                        expected[pos] += lhs * rhs;
+                        dx[(batch * 2 + row) * 4 + k] += q(pos) * rhs;
+                        dw[(batch * 4 + k) * 17 + col] += q(pos) * lhs;
+                    }
+                }
+            }
+        }
+        assert_eq!(result.values().len(), 3);
+        for ((_, actual), reference) in result.values().iter().zip([expected, dx, dw])
+        {
+            assert!(
+                actual
+                    .to_f32_vec()
+                    .unwrap()
+                    .into_iter()
+                    .eq(reference.into_iter().map(|n| n as f32))
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_virtual_dot_is_rejected_even_for_a_scalar_sized_result() {
+        let lhs = Tensor::scalar_f32(1.)
+            .broadcast_to(Shape::new([1, TOO_MANY]))
+            .unwrap();
+        let rhs = lhs.transpose(0, 1).unwrap();
+        assert_eq!(
+            execute_one(Operation::MatMul, &[lhs, rhs], &[1, 1]),
+            Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
+        );
     }
 }
