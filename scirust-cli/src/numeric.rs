@@ -222,8 +222,24 @@ pub fn run_root(args: &[String]) -> u8 {
     }
 }
 
-/// `minimize <expr> <a> <b> [var]` — local minimum in `[a,b]` by finding a root
-/// of the symbolic derivative (Brent). Uses scirust-symbolic for f'.
+// A root of the derivative may also be a maximum or an inflection point.
+fn best_candidate(
+    f: impl Fn(f64) -> f64,
+    a: f64,
+    b: f64,
+    stationary: Option<f64>,
+) -> Option<(f64, f64)> {
+    [a, b]
+        .into_iter()
+        .chain(stationary)
+        .filter(|x| (a..=b).contains(x))
+        .map(|x| (x, f(x)))
+        .filter(|(_, y)| y.is_finite())
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+}
+
+/// `minimize <expr> <a> <b> [var]` — compare endpoints with at most one
+/// root of the symbolic derivative (Brent). Further extrema may be missed.
 pub fn run_minimize(args: &[String]) -> u8 {
     let (Some(expr), Some(a), Some(b)) = (args.first(), args.get(1), args.get(2))
     else
@@ -242,25 +258,27 @@ pub fn run_minimize(args: &[String]) -> u8 {
         (Ok(a), Ok(b)) => (a, b),
         _ => return 2,
     };
+    if !a.is_finite() || !b.is_finite() || a > b
+    {
+        eprintln!("error: expected finite bounds with a <= b");
+        return 2;
+    }
     let deriv = simplify(&diff(&parsed, &var));
     let f = fn1(parsed, var.clone());
-    match brent(fn1(deriv, var), a, b, Tolerance::new(1e-12, 1e-12, 200))
+    let stationary = brent(fn1(deriv, var), a, b, Tolerance::new(1e-12, 1e-12, 200))
+        .ok()
+        .map(|sol| sol.into_inner());
+    match best_candidate(f, a, b, stationary)
     {
-        Ok(sol) =>
+        Some((x, fx)) =>
         {
-            let x = sol.into_inner();
-            println!("minimum near x ≈ {x:.8}, f(x) ≈ {:.8}", f(x));
+            println!("best candidate x ≈ {x:.8}, f(x) ≈ {fx:.8}");
             0
         },
-        Err(_) =>
+        None =>
         {
-            // No stationary point bracketed: report the better endpoint.
-            let (fa, fb) = (f(a), f(b));
-            let (x, fx) = if fa <= fb { (a, fa) } else { (b, fb) };
-            println!(
-                "no interior stationary point in [{a}, {b}]; best endpoint x = {x}, f = {fx:.8}"
-            );
-            0
+            eprintln!("no finite objective value at the tested points in [{a}, {b}]");
+            1
         },
     }
 }
@@ -1120,6 +1138,22 @@ mod tests {
             0
         );
         assert_eq!(run_optimize(&s(&["x^2"])), 2); // missing --start
+    }
+
+    #[test]
+    fn minimization_compares_stationary_points_with_finite_endpoints() {
+        assert_eq!(
+            best_candidate(|x| -x * x, -1.0, 2.0, Some(0.0)),
+            Some((2.0, -4.0))
+        );
+        assert_eq!(
+            best_candidate(|x| x * x, -1.0, 2.0, Some(0.0)),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(best_candidate(f64::sqrt, -1.0, 4.0, None), Some((4.0, 2.0)));
+        assert_eq!(best_candidate(|_| f64::NAN, 1.0, 2.0, None), None);
+        assert_eq!(run_minimize(&s(&["x", "2", "1"])), 2);
+        assert_eq!(run_minimize(&s(&["x", "NaN", "1"])), 2);
     }
 
     #[test]

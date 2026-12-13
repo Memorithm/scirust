@@ -4,7 +4,7 @@
 //! are tested elsewhere in the workspace: it adds no new compute, only a
 //! command surface so users don't have to hand-write the library API for
 //! common tasks. `scirust help` lists everything; `scirust info` describes
-//! the guarantees.
+//! the build and reproducibility scope.
 
 pub mod learning;
 pub mod nlp;
@@ -208,7 +208,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command {
                 name: "minimize",
                 args: "<expr> <a> <b> [var]",
-                about: "Local minimum in [a,b] (root of the symbolic derivative).",
+                about: "Compare endpoints with up to one root of the symbolic derivative.",
             },
             Command {
                 name: "optimize",
@@ -434,7 +434,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command {
                 name: "info",
                 args: "",
-                about: "Capabilities, guarantees, determinism.",
+                about: "Capabilities, build options and reproducibility.",
             },
             Command {
                 name: "help",
@@ -540,7 +540,7 @@ const GROUPS: &[(&str, &[Command])] = &[
 
 fn print_help() {
     println!(
-        "{} — pure-Rust deterministic ML & scientific-computing toolkit\n",
+        "{} — Rust toolkit for ML and scientific computing\n",
         ux::bold("scirust")
     );
     println!("{} scirust <command> [args]\n", ux::dim("usage:"));
@@ -592,42 +592,29 @@ fn print_help() {
 
 fn print_info() {
     println!(
-        "{} {} ({}) — pure Rust, zero FFI\n",
+        "{} {} ({})\n",
         ux::bold("scirust"),
         env!("SCIRUST_VERSION"),
         ux::dim(env!("SCIRUST_GIT_SHA"))
     );
-    println!("Guarantees:");
-    println!("  • Deterministic: seeded PCG RNG everywhere; same seed ⇒ bit-identical output.");
-    println!("  • Oracle-validated: every numeric primitive is tested against a reference.");
-    println!("  • Stable Rust: the whole workspace builds and tests on stable (nightly only");
-    println!("    for the optional `portable-simd` feature).");
-    println!(
-        "  • Auditable: pure Rust, no C/C++/Python, Cargo.lock committed, cargo-deny in CI.\n"
-    );
-    println!("Highlights reachable from this CLI:");
-    println!("  • Deep-learning core + reverse-mode autodiff (`quickstart`).");
-    println!("  • Ownership analysis of real Rust source (`analyze`, `som train`).");
-    println!("  • Symbolic math: differentiation, simplification, solving (`diff`/`solve`/…).");
-    println!("  • Evolutionary optimization (`evo`).");
-    println!("  • Verifiable, reproducible inference certificates (`verify`).");
-    println!("  • Pattern detection: 8 crates for vision, audio, graph, sequential, multivariate,");
-    println!(
-        "    unsupervised, seasonal, and NLP analysis (`scirust-vision`, `scirust-audio`, …)."
-    );
-    println!(
-        "  • Algorithm creation: 6 crates for AutoML, program synthesis, algorithm generation,"
-    );
-    println!("    code transformation, RL discovery, and scaffolding (`scirust-automl`, …).");
-    println!("  • SCIAGENT deterministic SLM specialised for Rust + agentic (`sciagent`).\n");
+    println!("Build and reproducibility");
+    println!("  • Run `scirust quickstart` for the seeded XOR training example.");
+    println!("  • To reproduce a result, record the revision, toolchain, features,");
+    println!("    target, backend, inputs and seed. See docs/TEST_PROTOCOL.md.");
+    println!("  • The default workspace targets stable Rust. Optional SIMD features");
+    println!("    such as `portable-simd` and `nightly-simd` require nightly.");
+    println!("  • Some optional backends require native libraries or device drivers.\n");
+    println!("CLI examples");
+    println!("  • Symbolic math and optimization (`diff`, `solve`, `evo`).");
+    println!("  • Rust source analysis (`analyze`) and model configuration (`sciagent info`).");
+    println!("  • Run `scirust help` to see commands and separate library-only groups.\n");
     println!("Docs: README.md · docs/REFERENCE.md · `cargo doc --workspace --no-deps --open`");
 }
 
 /// Entry point: dispatch `args` (excluding the program name) and, on an
 /// interactive terminal, report how long real work took — the affordance cargo
-/// and uv give. Timing goes to **stderr** and is gated on a TTY, so piped or
-/// scripted stdout stays byte-for-byte deterministic (the platform's headline
-/// guarantee) and meta commands stay silent.
+/// and uv give. Timing goes to **stderr** and is gated on a TTY, so it stays out of
+/// piped stdout. Meta commands omit the timing report.
 pub fn run(args: &[String]) -> u8 {
     let start = std::time::Instant::now();
     let code = dispatch(args);
@@ -744,7 +731,7 @@ fn dispatch(args: &[String]) -> u8 {
                 eprintln!("       did you mean `{}`?", ux::green(s));
             }
             eprintln!(
-                "\nRun `{}` to see all commands, or `{}` for the guarantees.",
+                "\nRun `{}` to see all commands, or `{}` for build and reproducibility notes.",
                 ux::green("scirust help"),
                 ux::green("scirust info")
             );

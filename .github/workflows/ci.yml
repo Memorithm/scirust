@@ -294,6 +294,13 @@ jobs:
         run: cargo +stable build --workspace --all-targets --locked
       - name: Run tests (stable)
         run: cargo +stable test --workspace --locked
+      - name: Exercise documented CPU entry points and the default CLI binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable run --locked -p scirust-cli -- help
+          cargo +stable run --locked -p scirust-cli --bin scirust -- quickstart
+          cargo +stable run --locked -p quickstart_v2
       # The `rl` feature is off by default (it pulls scirust-learning), so the
       # workspace test run above does not exercise the scirust-sim ↔
       # scirust-learning RL bridge. Cover it explicitly, mirroring the

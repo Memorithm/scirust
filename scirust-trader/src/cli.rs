@@ -4,7 +4,7 @@
 //!   - `trader run`       — run a backtest on the mock exchange, seal a proof
 //!   - `trader predict`   — single prediction from a mock snapshot
 //!   - `trader audit`     — load and verify a proof file
-//!   - `trader verify`    — replay a proof: re-run model, check fingerprints match
+//!   - `trader verify`    — check a proof for internal consistency
 //!   - `trader backtest`  — run a full backtest with risk management
 //!   - `trader info`      — show pipeline capabilities
 
@@ -72,7 +72,7 @@ fn print_help() {
     println!("  audit     <file>");
     println!("            Load and verify a proof file (manifest hash check).");
     println!("  verify    <file>");
-    println!("            Replay a proof: re-run the model, check fingerprints match.");
+    println!("            Check the manifest and consistency of stored decisions.");
     println!("  backtest  [--steps N] [--capital F] [--max-dd F] [--seed S] [--output FILE]");
     println!(
         "            Full backtest with risk management (position sizing, stop-loss, circuit breaker)."
@@ -109,7 +109,7 @@ fn print_info() {
     println!("  • Certified: IBP bounds on every prediction.");
     println!("  • Risk-managed: position sizing, stop-loss, drawdown circuit breaker.");
     println!("  • Auditable: every decision sealed with SHA-256 manifest hash.");
-    println!("  • Replayable: `verify` re-runs the model and checks fingerprints match.");
+    println!("  • `verify` checks stored records without running the model.");
     println!("  • LLM-bounded: the LLM cannot announce predictions outside certified bounds.\n");
     println!("LLM backends:");
     println!("  deterministic — fixed offline narration, no network (default)");
@@ -482,7 +482,7 @@ fn cmd_verify(args: &[String]) -> u8 {
         },
     };
 
-    println!("=== Decision Replay Verification ===");
+    println!("=== Decision Proof Consistency ===");
     println!("file:          {}", path);
     println!("num_decisions: {}", proof.num_decisions);
     println!();
@@ -501,12 +501,8 @@ fn cmd_verify(args: &[String]) -> u8 {
         }
     );
 
-    // Step 2: replay each decision — re-run the model and check the weights
-    // fingerprint matches. We can't re-fetch the original market snapshot
-    // (the mock feed is seeded, but the proof doesn't store the seed). So we
-    // verify the internal consistency: weights fingerprint in each record
-    // must match the one in the bounds, and all must be identical across
-    // records (same model, same session).
+    // The proof does not store the market seed. Compare recorded weight
+    // fingerprints across predictions and their bounds within the session.
     let mut weights_consistent = true;
     let first_wf = proof
         .records
@@ -583,7 +579,7 @@ fn cmd_verify(args: &[String]) -> u8 {
         "overall: {}",
         if all_ok
         {
-            "✅ DECISION VERIFIED"
+            "✅ RECORDS CONSISTENT"
         }
         else
         {
