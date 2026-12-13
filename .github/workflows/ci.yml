@@ -309,6 +309,16 @@ jobs:
           cargo +stable run --locked -p scirust-cli --bin scirust -- quickstart
           cargo +stable run --locked -p quickstart_v2
           cargo +stable run --locked -p scirust-core --example tape_gradient
+      - name: Check PVP6 schedules and independent Boolean truth table
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable test --locked -p scirust-simd --example pvp6_fixture_check
+          printf 'invalid\n' > "$RUNNER_TEMP/invalid.csv"
+          rc=0
+          bash scripts/check-pvp6-values.sh "$RUNNER_TEMP/invalid.csv" 2> "$RUNNER_TEMP/check.log" || rc=$?
+          test "$rc" = 1
+          grep -Fxq 'PVP6 fixture SHA-256 mismatch' "$RUNNER_TEMP/check.log"
       # The `rl` feature is off by default (it pulls scirust-learning), so the
       # workspace test run above does not exercise the scirust-sim ↔
       # scirust-learning RL bridge. Cover it explicitly, mirroring the
