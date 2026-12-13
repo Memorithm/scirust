@@ -102,22 +102,22 @@ this Bash block from the repository root in an isolated environment.
   [[ -s "$icd" ]] || { echo "Missing Mesa lavapipe ICD" >&2; exit 2; }
   export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
   export WGPU_BACKEND=vulkan LIBGL_ALWAYS_SOFTWARE=1
-  export SCIRUST_REQUIRE_WGPU=1 SCIRUST_REQUIRE_LAVAPIPE=1
+  export SCIRUST_REQUIRE_WGPU=1
   cargo +nightly-2026-07-02 test -p scirust-gpu --features wgpu --locked \
-    --test wgpu_reference -- --test-threads=1 --nocapture
+    --test wgpu_reference -- -Z unstable-options --format=json --test-threads=1 --nocapture
 )
 ```
 
-Without either requirement flag, `wgpu_reference` can skip device checks when
-no adapter is available. Setting `SCIRUST_REQUIRE_WGPU` makes acquisition
-mandatory. Setting `SCIRUST_REQUIRE_LAVAPIPE` also checks the adapter actually
-returned by WGPU against Vulkan, driver `llvmpipe`, and class `SoftwareCpu`.
+Without `SCIRUST_REQUIRE_WGPU`, the reference tests can skip device checks
+when no adapter is available. The hosted job additionally checks the adapter
+lines for Vulkan, driver `llvmpipe`, class `SoftwareCpu` and `hardware=false`.
 The CPU oracle checks numerical correctness. Software Vulkan timings cannot
 establish physical GPU performance.
 
-For [#1740](https://github.com/Memorithm/scirust/issues/1740), each required
-lavapipe acquisition prints a test name and process ID before entering WGPU.
-On failure of the first suite, CI probes `wgpu_reference` on the same hosted
+For [#1740](https://github.com/Memorithm/scirust/issues/1740), the focused
+run prints a JSON start event before each test enters WGPU. The complete
+serial package and facade tests still run. If the diagnostic or package
+step fails, CI probes `wgpu_reference` on the same hosted
 worker with one and four test threads, each limited to 120 seconds plus a
 10-second shutdown allowance. The original failure stands even when both
 probes pass. Use the serial trace, driver versions, core settings and memory

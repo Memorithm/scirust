@@ -14,8 +14,7 @@
 //! A machine without a Vulkan/Metal/DX12/GL driver has no adapter, and each
 //! test then **skips**. That is convenient locally and dangerous in CI, so the
 //! skip is opt-out: set `SCIRUST_REQUIRE_WGPU=1` and a missing adapter becomes
-//! a failure instead of a silent pass. The CI lavapipe job additionally sets
-//! `SCIRUST_REQUIRE_LAVAPIPE=1` to check the actual Vulkan driver and class.
+//! a failure instead of a silent pass. The CI lavapipe job sets it.
 
 #![cfg(feature = "wgpu")]
 
@@ -34,18 +33,6 @@ use scirust_tensor_runtime::{PlanExternalValues, ReferencePlanRuntime};
 
 /// Acquire an adapter, or skip — unless the caller demanded a real device.
 fn adapter_or_skip() -> Option<WgpuReferenceAdapter> {
-    // libtest can print the name only after the test returns. Leave a marker
-    // before entering native code, even when device acquisition itself crashes.
-    let require_lavapipe = std::env::var_os("SCIRUST_REQUIRE_LAVAPIPE").is_some();
-    if require_lavapipe
-    {
-        eprintln!(
-            "wgpu_reference acquiring adapter: test={} pid={}",
-            std::thread::current().name().unwrap_or("<unnamed>"),
-            std::process::id()
-        );
-    }
-
     match WgpuReferenceAdapter::new()
     {
         Ok(adapter) =>
@@ -59,19 +46,14 @@ fn adapter_or_skip() -> Option<WgpuReferenceAdapter> {
                 info.class,
                 info.class.is_hardware()
             );
-            if require_lavapipe
-            {
-                assert_eq!(info.backend, "Vulkan");
-                assert_eq!(info.driver, "llvmpipe");
-                assert_eq!(info.class, scirust_gpu::WgpuDeviceClass::SoftwareCpu);
-            }
             Some(adapter)
         },
         Err(error) =>
         {
             assert!(
-                !require_lavapipe && std::env::var_os("SCIRUST_REQUIRE_WGPU").is_none(),
-                "a WGPU device is mandatory, but none could be acquired: {error}"
+                std::env::var_os("SCIRUST_REQUIRE_WGPU").is_none(),
+                "SCIRUST_REQUIRE_WGPU is set, so a real WGPU device is mandatory, but none \
+                 could be acquired: {error}"
             );
             eprintln!("skipping: no WGPU adapter available ({error})");
             None

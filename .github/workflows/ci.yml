@@ -301,6 +301,7 @@ jobs:
           cargo +stable run --locked -p scirust-cli -- help
           cargo +stable run --locked -p scirust-cli --bin scirust -- quickstart
           cargo +stable run --locked -p quickstart_v2
+          cargo +stable run --locked -p scirust-core --example tape_gradient
       # The `rl` feature is off by default (it pulls scirust-learning), so the
       # workspace test run above does not exercise the scirust-sim ↔
       # scirust-learning RL bridge. Cover it explicitly, mirroring the
@@ -751,7 +752,6 @@ jobs:
           echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
           echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
           echo "SCIRUST_REQUIRE_WGPU=1" >> "$GITHUB_ENV"
-          echo "SCIRUST_REQUIRE_LAVAPIPE=1" >> "$GITHUB_ENV"
           dpkg-query -W mesa-vulkan-drivers libvulkan1 vulkan-tools
           # Issue #1740: every SIGSEGV seen in wgpu_reference ran on the
           # ubuntu-26.04 image with Mesa 26.0.8 and parallel test threads;
@@ -769,8 +769,8 @@ jobs:
           timeout -k 5s 30s vulkaninfo --summary
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      # Issue #1740: retain both complete serial gates. A test name logged
-      # before adapter creation can survive a native crash during acquisition.
+      # Issue #1740: retain both complete serial gates. Run the focused suite
+      # with libtest start events first so a native crash leaves a test name.
       - name: Test wgpu backend on lavapipe (serial, all tests)
         id: wgpu_suite
         timeout-minutes: 15
@@ -779,7 +779,7 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD
           for key in VK_DRIVER_FILES VK_ICD_FILENAMES WGPU_BACKEND LIBGL_ALWAYS_SOFTWARE \
-            SCIRUST_REQUIRE_WGPU SCIRUST_REQUIRE_LAVAPIPE; do
+            SCIRUST_REQUIRE_WGPU; do
             echo "$key=${!key}"
           done
           echo "core limit: $(ulimit -c)"
@@ -790,6 +790,23 @@ jobs:
               echo "$file unavailable"
             fi
           done
+          trace="$RUNNER_TEMP/wgpu-reference.log"
+          RUST_TEST_THREADS=1 cargo +nightly-2026-07-02 test \
+            -p scirust-gpu --features wgpu --locked --test wgpu_reference \
+            -- -Z unstable-options --format=json --test-threads=1 --nocapture 2>&1 | tee "$trace"
+          # libtest emits the test name before it calls into the driver.
+          grep -Eq '"type": *"test".*"event": *"started"' "$trace"
+          # Check the adapter returned by WGPU, not just vulkaninfo's list.
+          awk '
+            /wgpu adapter:/ {
+              seen++
+              if (!index($0, "[Vulkan] driver=\047llvmpipe\047 class=SoftwareCpu hardware=false")) bad++
+            }
+            END {
+              print "lavapipe acquisitions:", seen + 0
+              if (!seen || bad) exit 1
+            }
+          ' "$trace"
           RUST_TEST_THREADS=1 cargo +nightly-2026-07-02 test \
             -p scirust-gpu --features wgpu --locked \
             -- --test-threads=1 --nocapture
