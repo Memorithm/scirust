@@ -6,7 +6,8 @@
 //! scientific decision. SALib 1.5.2 is the differential reference; constant
 //! Sobol outputs are explicitly rejected instead of returning undefined ratios.
 
-use crate::resampling::{ResearchStatsError, checked_mean};
+use crate::describe::pow2_floor;
+use crate::resampling::{ResearchStatsError, checked_mean, compensated_sum};
 
 /// Per-factor elementary-effect summaries in output units per unit input range.
 #[derive(Clone, Debug, PartialEq)]
@@ -165,7 +166,9 @@ pub struct SobolSummary {
 ///
 /// Requires 2..=100,000 base rows, 1..=32 factors, at most 1,000,000 outputs
 /// and a strictly positive finite scaled A/B variance. Negative estimates are
-/// retained. Degenerate data returns `ZeroVariance`, never a success-shaped NaN.
+/// retained. Constant A/B outputs return `ZeroVariance` even if the cross
+/// outputs vary. A common shift and power-of-two scale preserve small
+/// differences between representable outputs with a large shared offset.
 ///
 /// ```
 /// use scirust_stats::sensitivity::sobol_first_total;
@@ -200,35 +203,32 @@ pub fn sobol_first_total(
     {
         return Err(ResearchStatsError::NonFinite);
     }
-    let scale = a
+    // The denominator depends on A/B only. Testing equality before arithmetic
+    // prevents a rounded mean from creating a spurious positive variance.
+    if a.iter().chain(b).all(|&x| x == a[0])
+    {
+        return Err(ResearchStatsError::ZeroVariance);
+    }
+    let largest = a
         .iter()
         .chain(b)
         .chain(ab.iter().flatten())
         .map(|x| x.abs())
         .fold(0.0, f64::max);
-    if scale == 0.0
-    {
-        return Err(ResearchStatsError::ZeroVariance);
-    }
-    let center = a
-        .iter()
-        .chain(b)
-        .chain(ab.iter().flatten())
-        .map(|x| (x / scale) / count as f64)
-        .sum::<f64>();
-    let normalize = |x: &f64| x / scale - center;
-    let av: Vec<f64> = a.iter().map(normalize).collect();
-    let bv: Vec<f64> = b.iter().map(normalize).collect();
-    let mean_ab = av
-        .iter()
-        .chain(&bv)
-        .map(|x| x / (2 * a.len()) as f64)
-        .sum::<f64>();
-    let variance = av
-        .iter()
-        .chain(&bv)
-        .map(|x| (x - mean_ab).powi(2) / (2 * a.len()) as f64)
-        .sum::<f64>();
+    // Scale before subtracting so opposite extremes cannot overflow. Shifting
+    // by a base observation avoids summing a potentially large common offset.
+    let scale = pow2_floor(largest);
+    let origin = a[0] / scale;
+    let shifted = |x: &f64| x / scale - origin;
+    let base = a.iter().chain(b).map(shifted);
+    let n = a.len() as f64;
+    let mean_ab = compensated_sum(base.clone()).ok_or(ResearchStatsError::NonFinite)? / (2.0 * n);
+    let center = compensated_sum(base.clone().chain(ab.iter().flatten().map(shifted)))
+        .ok_or(ResearchStatsError::NonFinite)?
+        / count as f64;
+    let variance = compensated_sum(base.map(|x| (x - mean_ab).powi(2)))
+        .ok_or(ResearchStatsError::NonFinite)?
+        / (2.0 * n);
     if !variance.is_finite() || variance <= 0.0
     {
         return Err(ResearchStatsError::ZeroVariance);
@@ -240,13 +240,20 @@ pub fn sobol_first_total(
     };
     for cross in ab
     {
-        let first = (0..a.len())
-            .map(|i| bv[i] * (normalize(&cross[i]) - av[i]) / a.len() as f64)
-            .sum::<f64>()
+        // The global centering cancels from each difference. Subtract the
+        // scaled observations directly to avoid subtracting the center twice.
+        let deltas = a.iter().zip(cross).map(|(x, y)| y / scale - x / scale);
+        let first = compensated_sum(
+            deltas
+                .clone()
+                .zip(b)
+                .map(|(d, y)| (shifted(y) - center) * d),
+        )
+        .ok_or(ResearchStatsError::NonFinite)?
+            / n
             / variance;
-        let total = (0..a.len())
-            .map(|i| 0.5 * (av[i] - normalize(&cross[i])).powi(2) / a.len() as f64)
-            .sum::<f64>()
+        let total = compensated_sum(deltas.map(|d| d * d)).ok_or(ResearchStatsError::NonFinite)?
+            / (2.0 * n)
             / variance;
         if !first.is_finite() || !total.is_finite()
         {
@@ -335,6 +342,44 @@ mod tests {
         // Effects 1, 2, 3, 4: sample sd sqrt(5/3) (NumPy std ddof=1).
         let r = one_factor(&[1.0, 2.0, 3.0, 4.0]).unwrap();
         assert_close(r.sigma[0], (5.0f64 / 3.0).sqrt());
+    }
+
+    #[test]
+    fn morris_identical_decimal_effects_have_zero_dispersion() {
+        let r = one_factor(&[0.1; 3]).unwrap();
+        assert_eq!(r.mu, vec![0.1]);
+        assert_eq!(r.sigma, vec![0.0]);
+    }
+
+    #[test]
+    fn sobol_rejects_constant_base_despite_different_cross_outputs() {
+        for n in [2, 6, 9, 11]
+        {
+            assert_eq!(
+                sobol_first_total(&vec![1.0; n], &vec![1.0; n], &[vec![2.0; n]]),
+                Err(ResearchStatsError::ZeroVariance)
+            );
+        }
+        assert_eq!(
+            sobol_first_total(&[1.0; 6], &[1.0; 6], &[vec![f64::NAN; 6]]),
+            Err(ResearchStatsError::NonFinite)
+        );
+    }
+
+    #[test]
+    fn sobol_distinguishes_adjacent_outputs_at_large_offsets() {
+        // In units of one ULP, A=[0,1], B=AB=[2,3]. The combined A/B
+        // variance is 5/4, the six-output mean is 11/6 and AB-A is 2.
+        // Thus S1=(4/3)/(5/4) and ST=2/(5/4), without clipping.
+        for origin in [1.0, 1e10, 1e200]
+        {
+            let at = |i| f64::from_bits(f64::to_bits(origin) + i);
+            let a = [at(0), at(1)];
+            let b = [at(2), at(3)];
+            let result = sobol_first_total(&a, &b, &[b.to_vec()]).unwrap();
+            assert_close(result.first[0], 16.0 / 15.0);
+            assert_close(result.total[0], 8.0 / 5.0);
+        }
     }
 
     #[test]

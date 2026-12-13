@@ -4,8 +4,8 @@
 units, pairing, exclusions, protected domains, preregistration and scientific
 decisions. SciRust does not acquire a scheduler or a product-specific evaluator.
 
-The additions build on the existing `describe::quantiles` type-7 implementation
-and `SplitMix64`. Inventory at base `aa13f62ea829c5c42e370a32d51143f016a0dc44`
+The bootstrap shares its type-7 interpolation with `describe::quantiles`
+and draws indices with `SplitMix64`. Inventory at base `aa13f62ea829c5c42e370a32d51143f016a0dc44`
 found no equivalent bootstrap, Holm, Morris or Sobol entry points in
 `scirust-stats`; `scirust-tdi` retains its existing finite-state dynamics role.
 
@@ -35,6 +35,22 @@ echo '{"schema":1,"operation":"paired_mean_percentile","contrasts":[0,2],"resamp
 Other operations are `morris` with `inputs` (rows) and `outputs`, and `sobol`
 with `a`, `b`, `ab` (one output vector per factor). Seeds are canonical decimal
 u64 strings, preserving the full range through JavaScript-compatible JSON.
+
+## Numerical behavior
+
+- Equal finite contrasts retain their common value exactly. A constant series
+  of Morris effects has zero sample standard deviation.
+- After drawing the bootstrap samples, the two percentiles use in-place
+  selection in the same vector of means. This avoids a second vector of
+  `resamples` doubles (800,000 bytes for 100,000 resamples) and a full sort.
+  The unit tests compare selection against the sorted type-7 implementation.
+- Sobol requires variation in the combined A/B outputs. For example, if
+  A and B contain only ones and a cross vector contains twos, the denominator
+  is still zero and the call returns `ZeroVariance`. A common power-of-two
+  scale and shift reduce rounding error on closely spaced outputs. The
+  first-order numerator uses the mean across A, B and every cross vector.
+  The denominator uses only A and B. Extremely small variation relative to
+  the largest output can still underflow after scaling.
 
 ## Qualification and interpretation
 

@@ -56,6 +56,15 @@ pub(crate) fn checked_mean(values: &[f64]) -> Result<f64, ResearchStatsError> {
     {
         return Err(ResearchStatsError::NonFinite);
     }
+    finite_mean(values)
+}
+
+/// The caller has already checked that every sampled value is finite.
+fn finite_mean(values: &[f64]) -> Result<f64, ResearchStatsError> {
+    if let Some(value) = describe::constant_finite(values)
+    {
+        return Ok(value);
+    }
     let n = values.len() as f64;
     // Sum before dividing to preserve representable subnormal means. Only
     // overflow triggers scaling; scaling every tiny contribution in advance
@@ -78,7 +87,8 @@ pub(crate) fn checked_mean(values: &[f64]) -> Result<f64, ResearchStatsError> {
     Ok(result)
 }
 
-fn compensated_sum(values: impl Iterator<Item = f64>) -> Option<f64> {
+/// Neumaier summation with explicit overflow detection.
+pub(crate) fn compensated_sum(values: impl Iterator<Item = f64>) -> Option<f64> {
     let (mut sum, mut correction): (f64, f64) = (0.0, 0.0);
     for value in values
     {
@@ -126,6 +136,8 @@ fn uniform_index(rng: &mut SplitMix64, size: usize) -> usize {
 /// 10,000,000 sampled scalar contributions. Rejects non-finite arithmetic.
 /// A constant contrast has a degenerate interval. The caller must aggregate
 /// repeated observations at the declared independent-unit level first.
+/// The two percentiles use in-place order-statistic selection on the same
+/// buffer of bootstrap means. No second copy or full sort is needed.
 /// Determinism is scoped to this algorithm, seed, input order and build/target.
 ///
 /// ```
@@ -163,11 +175,11 @@ pub fn paired_mean_percentile(
         {
             *value = contrasts[uniform_index(&mut rng, n)];
         }
-        means.push(checked_mean(&sample)?);
+        means.push(finite_mean(&sample)?);
     }
     let tail = (1.0 - confidence) / 2.0;
-    let bounds = describe::quantiles(&means, &[tail, 1.0 - tail]);
-    let (lower, upper) = (bounds[0], bounds[1]);
+    let lower = describe::select_quantile(&mut means, tail);
+    let upper = describe::select_quantile(&mut means, 1.0 - tail);
     if !lower.is_finite() || !upper.is_finite()
     {
         return Err(ResearchStatsError::NonFinite);
@@ -273,6 +285,15 @@ mod tests {
             result,
             paired_mean_percentile(&[0.0, 2.0], 10_000, 0.95, 19).unwrap()
         );
+    }
+
+    #[test]
+    fn constant_contrasts_return_the_exact_input() {
+        for x in [0.1, -0.1]
+        {
+            let ci = paired_mean_percentile(&[x; 3], 101, 0.95, 31).unwrap();
+            assert_eq!((ci.estimate, ci.lower, ci.upper), (x, x, x));
+        }
     }
 
     #[test]
