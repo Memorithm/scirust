@@ -181,9 +181,7 @@ impl Tensor {
     }
 
     pub fn zeros(dtype: DType, shape: Shape, device: TensorDevice) -> Result<Self, TensorError> {
-        let bytes = checked_numel(&shape)?
-            .checked_mul(dtype.size_bytes())
-            .ok_or(TensorError::ShapeOverflow)?;
+        let bytes = checked_payload_len(checked_numel(&shape)?, dtype)?;
         Self::from_bytes(vec![0; bytes], dtype, shape, device)
     }
 
@@ -227,21 +225,45 @@ impl Tensor {
     }
 
     pub fn is_contiguous(&self) -> bool {
-        Strides::contiguous(&self.shape)
-            .map(|expected| expected == self.strides)
-            .unwrap_or(false)
+        crate::has_contiguous_strides(self.shape.dims(), self.strides.values()) == Some(true)
     }
 
     /// Return the logical tensor payload in row-major order.
+    ///
+    /// # Panics
+    ///
+    /// A zero-stride view can describe more bytes than a `Vec` can hold.
+    /// Use [`Self::contiguous`] for a fallible materialisation.
     pub fn to_contiguous_bytes(&self) -> Vec<u8> {
+        self.try_contiguous_bytes()
+            .expect("tensor payload exceeds Vec capacity")
+    }
+
+    fn contiguous_payload(&self) -> Option<&[u8]> {
+        if !self.is_contiguous()
+        {
+            return None;
+        }
+        // View bounds were validated at construction. A contiguous slice
+        // may start inside the backing storage or cover only a prefix.
         let width = self.dtype.size_bytes();
-        let mut out = Vec::with_capacity(self.numel().saturating_mul(width));
+        let start = self.offset_elements * width;
+        Some(&self.storage[start..start + self.numel() * width])
+    }
+
+    fn try_contiguous_bytes(&self) -> Result<Vec<u8>, TensorError> {
+        if let Some(payload) = self.contiguous_payload()
+        {
+            return Ok(payload.to_vec());
+        }
+        let width = self.dtype.size_bytes();
+        let mut out = Vec::with_capacity(checked_payload_len(self.numel(), self.dtype)?);
         for storage_index in self.logical_storage_offsets()
         {
             let byte_start = storage_index * width;
             out.extend_from_slice(&self.storage[byte_start..byte_start + width]);
         }
-        out
+        Ok(out)
     }
 
     pub fn to_f32_vec(&self) -> Result<Vec<f32>, TensorError> {
@@ -252,11 +274,25 @@ impl Tensor {
                 actual: self.dtype,
             });
         }
-        let bytes = self.to_contiguous_bytes();
-        Ok(bytes
-            .chunks(4)
-            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-            .collect())
+        let (values, remainder) = self.storage.as_chunks::<4>();
+        debug_assert!(remainder.is_empty());
+        let count = self.numel();
+        if self.is_contiguous()
+        {
+            let start = self.offset_elements;
+            return Ok(values[start..start + count]
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes)
+                .collect());
+        }
+        checked_payload_len(count, self.dtype)?;
+        let mut out = Vec::with_capacity(count);
+        for index in self.logical_storage_offsets()
+        {
+            out.push(f32::from_le_bytes(values[index]));
+        }
+        Ok(out)
     }
 
     /// Zero-copy reshape. Non-contiguous views must be made contiguous first.
@@ -338,6 +374,7 @@ impl Tensor {
     }
 
     /// Positive-step, half-open slice along one axis, implemented as a view.
+    /// Empty slices beyond the final stored element use the one-past-end offset.
     pub fn slice(
         &self,
         axis: usize,
@@ -374,6 +411,14 @@ impl Tensor {
 
         let mut dims = self.shape.dims().to_vec();
         dims[axis] = new_dim;
+        let new_offset = if dims.contains(&0)
+        {
+            new_offset.min(self.storage.len() / self.dtype.size_bytes())
+        }
+        else
+        {
+            new_offset
+        };
         let mut strides = self.strides.values().to_vec();
         strides[axis] = new_axis_stride;
         Self::from_shared_parts(
@@ -434,7 +479,7 @@ impl Tensor {
     /// dtype and logical placement metadata.
     pub fn contiguous(&self) -> Result<Self, TensorError> {
         Self::from_bytes(
-            self.to_contiguous_bytes(),
+            self.try_contiguous_bytes()?,
             self.dtype,
             self.shape.clone(),
             self.device.clone(),
@@ -512,6 +557,15 @@ impl Iterator for LogicalOffsets<'_> {
         self.linear += 1;
         Some(offset)
     }
+}
+
+// A virtual broadcast need not fit in a Vec. Check the byte bound only
+// when materialising it, so callers can still slice it into smaller views.
+fn checked_payload_len(count: usize, dtype: DType) -> Result<usize, TensorError> {
+    count
+        .checked_mul(dtype.size_bytes())
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or(TensorError::ShapeOverflow)
 }
 
 fn checked_numel(shape: &Shape) -> Result<usize, TensorError> {
@@ -625,5 +679,77 @@ mod tests {
             tensor.to_f32_vec(),
             Err(TensorError::DTypeMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn zeros_rejects_unrepresentable_allocation() {
+        let shape = Shape::new([isize::MAX as usize / 8 + 1]);
+        assert_eq!(
+            Tensor::zeros(DType::F64, shape, TensorDevice::Host),
+            Err(TensorError::ShapeOverflow)
+        );
+    }
+
+    #[test]
+    fn huge_broadcast_can_be_sliced_but_not_materialised() {
+        for n in [isize::MAX as usize / 4 + 1, usize::MAX]
+        {
+            let view = Tensor::scalar_f32(7.)
+                .broadcast_to(Shape::new([n]))
+                .unwrap();
+            let last = view.slice(0, n - 1, n, 1).unwrap();
+            assert_eq!(last.to_f32_vec().unwrap(), vec![7.]);
+            assert_eq!(view.to_f32_vec(), Err(TensorError::ShapeOverflow));
+            assert_eq!(view.contiguous(), Err(TensorError::ShapeOverflow));
+        }
+    }
+
+    #[test]
+    fn slicing_an_empty_or_stepped_view_keeps_an_in_bounds_empty_offset() {
+        let empty = Tensor::from_f32(vec![], [0, 3]).unwrap();
+        let column = empty.slice(1, 1, 2, 1).unwrap();
+        assert_eq!(column.shape().dims(), &[0, 1]);
+        assert_eq!(column.storage_offset(), 0);
+        assert!(column.to_contiguous_bytes().is_empty());
+
+        let t = Tensor::from_f32(vec![1., 2., 3., 4., 5.], [5]).unwrap();
+        let odds = t.slice(0, 0, 5, 2).unwrap();
+        let end = odds.slice(0, 3, 3, 1).unwrap();
+        assert_eq!(end.storage_offset(), t.numel());
+        assert!(end.shares_storage_with(&t));
+        assert!(end.to_f32_vec().unwrap().is_empty());
+        assert_eq!(odds.slice(0, 4, 4, 1), Err(TensorError::InvalidSlice));
+    }
+
+    #[test]
+    fn materialisation_matches_row_major_oracle_for_offset_and_strided_views() {
+        let values = [0x8000_0000u32, 0x7fc0_0001, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let t = Tensor::from_f32(values.map(f32::from_bits).to_vec(), [3, 4]).unwrap();
+        let rows = t.slice(0, 1, 3, 1).unwrap();
+        let columns = t.slice(1, 1, 3, 1).unwrap();
+        let transposed = columns.transpose(0, 1).unwrap();
+        for (view, indices) in [
+            (&rows, &[4, 5, 6, 7, 8, 9, 10, 11][..]),
+            (&columns, &[1, 2, 5, 6, 9, 10]),
+            (&transposed, &[1, 5, 9, 2, 6, 10]),
+        ]
+        {
+            let expected: Vec<u32> = indices.iter().map(|&i| values[i]).collect();
+            let bytes: Vec<u8> = expected.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let actual: Vec<u32> = view
+                .to_f32_vec()
+                .unwrap()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(view.to_contiguous_bytes(), bytes);
+        }
+        let wide = Tensor::from_i64(vec![1, 2, 3, 4], [2, 2]).unwrap();
+        let row = wide.slice(0, 1, 2, 1).unwrap();
+        assert_eq!(
+            row.to_contiguous_bytes(),
+            [3i64.to_le_bytes(), 4i64.to_le_bytes()].concat()
+        );
     }
 }

@@ -93,9 +93,9 @@ impl TensorND {
         }
         let expected_len = shape_product(&self.shape)
             .ok_or_else(|| "TensorND shape product overflows usize".to_string())?;
-        let expected_strides = compute_strides(&self.shape)
+        let valid_strides = has_contiguous_strides(&self.shape, &self.strides)
             .ok_or_else(|| "TensorND stride computation overflows usize".to_string())?;
-        if expected_len != self.data.len() || self.strides != expected_strides
+        if expected_len != self.data.len() || !valid_strides
         {
             return Err("TensorND has inconsistent public shape/data/strides fields".to_string());
         }
@@ -149,7 +149,7 @@ impl TensorND {
                 new_shape
             ));
         }
-        Ok(TensorND::new(self.data.clone(), new_shape))
+        Self::try_new(self.data.clone(), new_shape)
     }
 
     /// Promote a legacy `f32` value into the invariant-preserving Core2 tensor.
@@ -170,10 +170,14 @@ impl TryFrom<&Tensor> for TensorND {
     type Error = TensorError;
 
     fn try_from(value: &Tensor) -> Result<Self, Self::Error> {
-        Ok(Self::new(
-            value.to_f32_vec()?,
-            value.shape().dims().to_vec(),
-        ))
+        let data = value.to_f32_vec()?;
+        let shape = value.shape().dims().to_vec();
+        let strides = compute_strides(&shape).ok_or(TensorError::ShapeOverflow)?;
+        Ok(Self {
+            data,
+            shape,
+            strides,
+        })
     }
 }
 
@@ -185,6 +189,25 @@ fn shape_product(shape: &[usize]) -> Option<usize> {
     shape
         .iter()
         .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+}
+
+// Check the exact canonical layout, including singleton and empty axes,
+// without allocating a stride vector on every lookup.
+fn has_contiguous_strides(shape: &[usize], strides: &[usize]) -> Option<bool> {
+    if strides.len() != shape.len()
+    {
+        return Some(false);
+    }
+    let mut expected = 1usize;
+    for (&dim, &stride) in shape.iter().zip(strides).rev()
+    {
+        if stride != expected
+        {
+            return Some(false);
+        }
+        expected = expected.checked_mul(dim)?;
+    }
+    Some(true)
 }
 
 /// Row-major strides for `shape`. Handles 0- and 1-D shapes without underflow.
@@ -273,5 +296,46 @@ mod tests {
         let mut t = TensorND::new(vec![1.0, 2.0, 3.0, 4.0], vec![2, 2]);
         t.strides[0] = 1;
         assert!(t.try_get(&[1, 0]).is_err());
+    }
+
+    #[test]
+    fn empty_reshape_rejects_unrepresentable_strides() {
+        let empty = TensorND::zeros(vec![0]);
+        assert!(empty.reshape(vec![0, usize::MAX, 2]).is_err());
+    }
+
+    #[test]
+    fn empty_broadcast_conversion_rejects_unrepresentable_strides() {
+        let view = Tensor::scalar_f32(3.)
+            .broadcast_to(Shape::new([0, usize::MAX, 2]))
+            .unwrap();
+        assert_eq!(TensorND::try_from(&view), Err(TensorError::ShapeOverflow));
+    }
+
+    #[test]
+    fn checked_offsets_match_nested_iteration_and_reject_corrupt_metadata() {
+        let mut t = TensorND::zeros(vec![2, 1, 3, 4]);
+        let mut expected = 0;
+        for i in 0..2
+        {
+            for j in 0..3
+            {
+                for k in 0..4
+                {
+                    assert_eq!(t.try_offset(&[i, 0, j, k]), Ok(expected));
+                    expected += 1;
+                }
+            }
+        }
+        // Even a singleton-axis stride remains part of the legacy contract.
+        for axis in 0..t.ndim()
+        {
+            t.strides[axis] += 1;
+            assert!(t.try_offset(&[0; 4]).is_err());
+            t.strides[axis] -= 1;
+        }
+        t.strides.pop();
+        assert!(t.try_offset(&[0; 4]).is_err());
+        assert_eq!(TensorND::scalar(1.).try_offset(&[]), Ok(0));
     }
 }
