@@ -272,24 +272,30 @@ impl Core2ReferenceSession {
             Operation::Log => unary_f32(values, node, f32::ln),
             Operation::ReluGrad =>
             {
-                let primal = value_at(values, node.inputs[0])?.to_f32_vec()?;
-                let tangent = value_at(values, node.inputs[1])?.to_f32_vec()?;
-                let data = primal
-                    .into_iter()
-                    .zip(tangent)
-                    .map(|(primal, tangent)| if primal > 0.0 { tangent } else { 0.0 })
-                    .collect();
-                Ok(Tensor::from_f32(data, node.output.shape.dims().to_vec())?)
+                binary_f32(
+                    values,
+                    node,
+                    |primal, tangent| {
+                        if primal > 0.0 { tangent } else { 0.0 }
+                    },
+                )
             },
             Operation::ZerosLike => Ok(Tensor::zeros(
                 DType::F32,
                 node.output.shape.clone(),
                 TensorDevice::Host,
             )?),
-            Operation::OnesLike => Ok(Tensor::from_f32(
-                vec![1.0; checked_f32_count(&node.output.shape)?],
-                node.output.shape.dims().to_vec(),
-            )?),
+            Operation::OnesLike =>
+            {
+                let shape = &node.output.shape;
+                let count = checked_f32_count(shape)?;
+                Ok(Tensor::from_bytes(
+                    1.0f32.to_le_bytes().repeat(count),
+                    DType::F32,
+                    shape.clone(),
+                    TensorDevice::Host,
+                )?)
+            },
             Operation::MatMul => matmul_f32(values, node, false),
             Operation::BatchMatMul => matmul_f32(values, node, true),
             Operation::Reshape { shape } =>
@@ -374,17 +380,42 @@ fn checked_f32_count(shape: &Shape) -> Result<usize, TensorError> {
     Ok(count)
 }
 
+// Preparation and validate_value guarantee f32 inputs. Chunk boundaries
+// can differ between operands, so pair the decoded elements, not the runs.
+fn logical_f32(input: &Tensor) -> impl Iterator<Item = f32> + '_ {
+    debug_assert_eq!(input.dtype(), DType::F32);
+    input.logical_byte_chunks().flat_map(|chunk| {
+        let (words, tail) = chunk.as_chunks::<4>();
+        debug_assert!(tail.is_empty());
+        words.iter().copied().map(f32::from_le_bytes)
+    })
+}
+
+fn collect_f32(
+    shape: &Shape,
+    values: impl Iterator<Item = f32>,
+) -> Result<Tensor, Core2RuntimeError> {
+    let count = checked_f32_count(shape)?;
+    let mut bytes = Vec::with_capacity(count * size_of::<f32>());
+    for value in values
+    {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    Ok(Tensor::from_bytes(
+        bytes,
+        DType::F32,
+        shape.clone(),
+        TensorDevice::Host,
+    )?)
+}
+
 fn unary_f32(
     values: &[Option<Tensor>],
     node: &Node,
     function: impl Fn(f32) -> f32,
 ) -> Result<Tensor, Core2RuntimeError> {
-    let data = value_at(values, node.inputs[0])?
-        .to_f32_vec()?
-        .into_iter()
-        .map(function)
-        .collect();
-    Ok(Tensor::from_f32(data, node.output.shape.dims().to_vec())?)
+    let input = value_at(values, node.inputs[0])?;
+    collect_f32(&node.output.shape, logical_f32(input).map(function))
 }
 
 fn binary_f32(
@@ -392,14 +423,14 @@ fn binary_f32(
     node: &Node,
     function: impl Fn(f32, f32) -> f32,
 ) -> Result<Tensor, Core2RuntimeError> {
-    let lhs = value_at(values, node.inputs[0])?.to_f32_vec()?;
-    let rhs = value_at(values, node.inputs[1])?.to_f32_vec()?;
-    let data = lhs
-        .into_iter()
-        .zip(rhs)
-        .map(|(lhs, rhs)| function(lhs, rhs))
-        .collect();
-    Ok(Tensor::from_f32(data, node.output.shape.dims().to_vec())?)
+    let lhs = value_at(values, node.inputs[0])?;
+    let rhs = value_at(values, node.inputs[1])?;
+    collect_f32(
+        &node.output.shape,
+        logical_f32(lhs)
+            .zip(logical_f32(rhs))
+            .map(|(a, b)| function(a, b)),
+    )
 }
 
 fn matmul_f32(
@@ -461,11 +492,13 @@ fn reduce_sum_to_f32(input: &Tensor, target: &Shape) -> Result<Tensor, Core2Runt
     let target_dims = target.dims();
     let target_elements = checked_f32_count(target)?;
     let target_strides = Strides::contiguous(target).map_err(|_| TensorError::ShapeOverflow)?;
-    let source = input.to_f32_vec()?;
+    // Retain the reference executor's input bound even though the source
+    // is now streamed. Reject an oversized virtual reduction immediately.
+    checked_f32_count(input.shape())?;
     let mut output = vec![0.0f32; target_elements];
     let rank_delta = source_dims.len() - target_dims.len();
 
-    for (linear, value) in source.into_iter().enumerate()
+    for (linear, value) in logical_f32(input).enumerate()
     {
         let mut remainder = linear;
         let mut target_offset = 0usize;
@@ -714,5 +747,167 @@ mod tests {
         assert!(
             matches!(session.execute(&inputs),Err(Core2RuntimeError::MissingInput(id)) if id==unused)
         );
+    }
+
+    #[test]
+    fn streaming_pairs_elements_across_unrelated_chunk_boundaries() {
+        let x = Tensor::from_f32(vec![1., -1., 2., 0., 3., 4.], [3, 2])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let row = Tensor::from_f32(vec![1., 2., 3.], [3])
+            .unwrap()
+            .broadcast_to(Shape::new([2, 3]))
+            .unwrap();
+        for (op, expected) in [
+            (Operation::Add, [2., 4., 6., 0., 2., 7.]),
+            (Operation::Sub, [0., 0., 0., -2., -2., 1.]),
+            (Operation::Mul, [1., 4., 9., -1., 0., 12.]),
+            (Operation::Div, [1., 1., 1., -1., 0., 4. / 3.]),
+            (Operation::ReluGrad, [1., 2., 3., 0., 0., 3.]),
+        ]
+        {
+            let result = execute_one(op, &[x.clone(), row.clone()], &[2, 3]).unwrap();
+            assert_eq!(result.to_f32_vec().unwrap(), expected);
+        }
+        let scaled = execute_one(
+            Operation::Scale {
+                factor: scirust_tensor_ir::Scalar::f32(-1.),
+            },
+            &[x],
+            &[2, 3],
+        )
+        .unwrap();
+        assert_eq!(
+            scaled.to_contiguous_bytes(),
+            [-1.0f32, -2., -3., 1., -0., -4.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn relu_grad_preserves_selected_bits_and_masks_inactive_values() {
+        let nan = f32::from_bits(0x7fc0_1234);
+        let x = Tensor::from_f32(vec![1., -0., nan, 2.], [4]).unwrap();
+        let tangent = Tensor::from_f32(vec![nan, nan, 1., -0.], [4]).unwrap();
+        let result = execute_one(Operation::ReluGrad, &[x, tangent], &[4]).unwrap();
+        assert_eq!(
+            result.to_contiguous_bytes(),
+            [nan, 0., 0., -0.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn streamed_reduction_preserves_row_major_addition_order() {
+        let input = Tensor::from_f32(vec![1e20, -1e20, 1., 1., 2., 3.], [2, 3])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let result = execute_one(
+            Operation::ReduceSumTo {
+                shape: Shape::new([2]),
+            },
+            &[input],
+            &[2],
+        )
+        .unwrap();
+        assert_eq!(result.to_f32_vec().unwrap(), [1., 6.]);
+    }
+
+    #[test]
+    fn streamed_operations_reject_oversized_views_before_traversal() {
+        let input = Tensor::scalar_f32(3.)
+            .broadcast_to(Shape::new([TOO_MANY]))
+            .unwrap();
+        let error = Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow));
+        assert_eq!(
+            execute_one(Operation::Relu, std::slice::from_ref(&input), &[TOO_MANY]),
+            error
+        );
+        assert_eq!(
+            execute_one(Operation::Mul, &[input.clone(), input.clone()], &[TOO_MANY]),
+            error
+        );
+        assert_eq!(
+            execute_one(
+                Operation::ReduceSumTo {
+                    shape: Shape::scalar()
+                },
+                &[input],
+                &[]
+            ),
+            error
+        );
+    }
+
+    #[test]
+    fn training_steps_match_analytic_loss_and_gradients() {
+        // Four observations of y = 2x + 1 with balanced x in {-1,1}.
+        // The summed square loss is 4 * ((w - 2)^2 + (b - 1)^2).
+        let mut g = Graph::new();
+        let x = g.add_input("x", ty(&[2, 2])).unwrap();
+        let y = g.add_input("y", ty(&[2, 2])).unwrap();
+        let w = g.add_input("w", ty(&[])).unwrap();
+        let b = g.add_input("b", ty(&[])).unwrap();
+        let spread = Operation::BroadcastTo {
+            shape: Shape::new([2, 2]),
+        };
+        let weights = g.add_node(spread.clone(), vec![w], ty(&[2, 2])).unwrap();
+        let bias = g.add_node(spread, vec![b], ty(&[2, 2])).unwrap();
+        let wx = g
+            .add_node(Operation::Mul, vec![weights, x], ty(&[2, 2]))
+            .unwrap();
+        let prediction = g
+            .add_node(Operation::Add, vec![wx, bias], ty(&[2, 2]))
+            .unwrap();
+        let error = g
+            .add_node(Operation::Sub, vec![prediction, y], ty(&[2, 2]))
+            .unwrap();
+        let square = g
+            .add_node(Operation::Mul, vec![error, error], ty(&[2, 2]))
+            .unwrap();
+        let loss = g
+            .add_node(
+                Operation::ReduceSumTo {
+                    shape: Shape::scalar(),
+                },
+                vec![square],
+                ty(&[]),
+            )
+            .unwrap();
+        g.set_outputs(vec![loss]).unwrap();
+        let vg = scirust_tensor_ir::value_and_grad(&g, loss, &[w, b]).unwrap();
+        let session = Core2ReferenceSession::prepare(vg.graph, Core2Constants::new()).unwrap();
+        let features = Tensor::from_f32(vec![-1., -1., 1., 1.], [2, 2])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let targets = Tensor::from_f32(vec![-1., 3., -1., 3.], [2, 2]).unwrap();
+        let (mut weight, mut intercept) = (0., 0.);
+        for step in 0..=8
+        {
+            let mut inputs = Core2Inputs::new();
+            inputs.insert(x, features.clone()).unwrap();
+            inputs.insert(y, targets.clone()).unwrap();
+            inputs.insert(w, Tensor::scalar_f32(weight)).unwrap();
+            inputs.insert(b, Tensor::scalar_f32(intercept)).unwrap();
+            let result = session.execute(&inputs).unwrap();
+            let [value, dw, db] = [vg.primal_output, vg.gradients[0], vg.gradients[1]]
+                .map(|id| result.get(id).unwrap().to_f32_vec().unwrap()[0]);
+            assert_eq!(value, 20. / (1u32 << (2 * step)) as f32);
+            assert_eq!(dw, 8. * (weight - 2.));
+            assert_eq!(db, 8. * (intercept - 1.));
+            if step < 8
+            {
+                weight -= dw / 16.;
+                intercept -= db / 16.;
+            }
+        }
+        assert_eq!((weight, intercept), (2. - 2. / 256., 1. - 1. / 256.));
     }
 }
