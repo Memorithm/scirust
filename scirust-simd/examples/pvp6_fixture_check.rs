@@ -1,31 +1,95 @@
-//! Structural adapter for the frozen SML PVP6 fixture contract.
-//!
-//! This executable intentionally validates the cross-repository interchange
-//! boundary only. It does not replace SML's independent semantic oracle and
-//! it does not make a performance or architecture claim.
+//! Read the SML PVP6 v1 fixture in structural or numerical mode.
+//! For corpus identity as well, use scripts/check-pvp6-values.sh.
+//! The numerical check is local to this fixture and makes no timing claim.
 
-use std::collections::HashSet;
+use scirust_simd::pvp::{
+    PvpBitplanesV1, PvpLayoutV1, direct_subset_zeta_oracle_v1, pascal_subset_zeta_auto_in_place,
+};
 use std::env;
 use std::fs;
 
 const DENSITIES: [u32; 4] = [4, 32, 256, 1024];
 const SCHEDULES: [&str; 3] = ["AFFINE_UNIFORM", "LOW_POPCOUNT", "HIGH_POPCOUNT"];
-const BANK_WORDS: usize = 2048;
-const QUERY_ROWS: usize = 6144;
-const OUTPUT_ROWS: usize = 24_576;
-const GATES: u32 = 16;
+const ADDRESSES: usize = 2048;
+const GATES: usize = 16;
+const WORDS: usize = ADDRESSES / 64;
+const QUERY_ROWS: usize = SCHEDULES.len() * ADDRESSES;
+const OUTPUT_ROWS: usize = QUERY_ROWS * DENSITIES.len();
+const BANK_ROWS: usize = DENSITIES.len() * GATES * WORDS;
 
-fn usage() -> ! {
-    eprintln!("usage: pvp6_fixture_check --fixture PATH");
-    std::process::exit(2);
+fn arguments() -> (String, bool) {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice()
+    {
+        [flag, path] if flag == "--fixture" => (path.clone(), false),
+        [flag, path, mode] if flag == "--fixture" && mode == "--verify-values" =>
+        {
+            (path.clone(), true)
+        },
+        _ =>
+        {
+            eprintln!("usage: pvp6_fixture_check --fixture PATH [--verify-values]");
+            std::process::exit(2);
+        },
+    }
 }
 
-fn fixture_path() -> String {
-    let args: Vec<String> = env::args().collect();
-    args.windows(2)
-        .find(|pair| pair[0] == "--fixture")
-        .map(|pair| pair[1].clone())
-        .unwrap_or_else(|| usage())
+fn schedule_addresses(name: &str) -> Vec<usize> {
+    let mut addresses: Vec<_> = (0..ADDRESSES).collect();
+    match name
+    {
+        "AFFINE_UNIFORM" =>
+        {
+            for x in &mut addresses
+            {
+                *x = (405 * *x + 17) % ADDRESSES;
+            }
+        },
+        "LOW_POPCOUNT" => addresses.sort_unstable_by_key(|&x| (x.count_ones(), x)),
+        "HIGH_POPCOUNT" =>
+        {
+            addresses.sort_unstable_by_key(|&x| (std::cmp::Reverse(x.count_ones()), x))
+        },
+        _ => unreachable!("fixed schedule names"),
+    }
+    addresses
+}
+
+fn replay_bank(density: u32, coefficients: &[u64], truth: &[u64]) -> PvpBitplanesV1 {
+    assert_eq!(coefficients.len(), GATES * WORDS);
+    assert_eq!(truth.len(), GATES * WORDS);
+    for gate in coefficients.as_chunks::<WORDS>().0
+    {
+        assert_eq!(
+            gate.iter().map(|w| w.count_ones()).sum::<u32>(),
+            density,
+            "coefficient density"
+        );
+    }
+    let layout = PvpLayoutV1::new(ADDRESSES, GATES).unwrap();
+    // The oracle walks submasks directly in gate-major coefficients.
+    // The candidate transposes and then executes the staged XOR butterfly.
+    let oracle = direct_subset_zeta_oracle_v1(layout, coefficients).unwrap();
+    let mut candidate = PvpBitplanesV1::from_gate_major_words(layout, coefficients).unwrap();
+    pascal_subset_zeta_auto_in_place(&mut candidate).unwrap();
+    for (address, (actual, expected)) in candidate.words().iter().zip(oracle.words()).enumerate()
+    {
+        assert_eq!(
+            actual, expected,
+            "oracle mismatch at density {density}, address {address}"
+        );
+    }
+    for (i, (&expected, actual)) in truth
+        .iter()
+        .zip(candidate.to_gate_major_words().unwrap())
+        .enumerate()
+    {
+        assert_eq!(
+            actual, expected,
+            "BANK truth mismatch at density {density}, word {i}"
+        );
+    }
+    candidate
 }
 
 fn parse_word(raw: &str, field: &str) -> u64 {
@@ -39,115 +103,122 @@ fn parse_word(raw: &str, field: &str) -> u64 {
 }
 
 fn main() {
-    let path = fixture_path();
+    let (path, verify) = arguments();
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
-    assert!(text.is_ascii(), "fixture must be ASCII-compatible UTF-8");
     assert!(
-        !text.starts_with('\u{feff}'),
-        "fixture must not contain a BOM"
+        text.is_ascii() && !text.contains('\r') && text.ends_with('\n'),
+        "expected ASCII with LF line endings"
     );
-    assert!(text.ends_with('\n'), "fixture must end with exactly one LF");
-    assert!(
-        !text.ends_with("\n\n"),
-        "fixture must contain one trailing LF"
-    );
-
-    let lines: Vec<&str> = text.lines().collect();
+    let mut lines = text.lines();
     assert_eq!(
-        lines.first().copied(),
-        Some("PVP6_FIXTURE,1,K,2048,G,16,word_bits,64,bit_order,lsb0"),
-        "invalid fixture header"
+        lines.clone().count(),
+        2 + BANK_ROWS + QUERY_ROWS + OUTPUT_ROWS,
+        "unexpected record count"
+    );
+    assert_eq!(
+        lines.next(),
+        Some("PVP6_FIXTURE,1,K,2048,G,16,word_bits,64,bit_order,lsb0")
     );
 
-    let mut cursor = 1usize;
-    let mut banks = HashSet::new();
+    // Comparing the complete ordered keys also rejects duplicate or missing records.
+    let mut banks = Vec::new();
     for density in DENSITIES
     {
+        let mut coefficients = Vec::with_capacity(GATES * WORDS);
+        let mut truth = Vec::with_capacity(GATES * WORDS);
         for gate in 0..GATES
         {
-            for word in 0..32usize
+            for word in 0..WORDS
             {
-                let fields: Vec<&str> = lines[cursor].split(',').collect();
-                assert_eq!(fields.len(), 6, "BANK record must have six fields");
-                assert_eq!(fields[0], "BANK");
-                assert_eq!(fields[1].parse::<u32>().unwrap(), density);
-                assert_eq!(fields[2].parse::<u32>().unwrap(), gate);
-                assert_eq!(fields[3].parse::<usize>().unwrap(), word);
-                let coefficient = parse_word(fields[4], "coefficient_hex");
-                let truth = parse_word(fields[5], "truth_hex");
-                banks.insert((density, gate, word));
-                let _ = (coefficient, truth);
-                cursor += 1;
+                let mut row = lines.next().unwrap().split(',');
+                assert_eq!(row.next(), Some("BANK"));
+                assert_eq!(row.next().unwrap(), density.to_string());
+                assert_eq!(row.next().unwrap(), gate.to_string());
+                assert_eq!(row.next().unwrap(), word.to_string());
+                coefficients.push(parse_word(row.next().unwrap(), "coefficient_hex"));
+                truth.push(parse_word(row.next().unwrap(), "truth_hex"));
+                assert!(row.next().is_none(), "extra BANK field");
             }
         }
+        if verify
+        {
+            banks.push(replay_bank(density, &coefficients, &truth));
+        }
     }
-    assert_eq!(banks.len(), 2048, "BANK records must be unique");
-
-    let mut queries = HashSet::new();
-    let mut outputs = HashSet::new();
-    // The v1 fixture interleaves each schedule's QUERY block with that
-    // schedule's OUTPUT blocks. Keep the consumer order identical to the
-    // SML-owned generator and the frozen contract.
     for schedule in SCHEDULES
     {
-        for position in 0..BANK_WORDS
+        let addresses = schedule_addresses(schedule);
+        for (position, address) in addresses.iter().enumerate()
         {
-            let fields: Vec<&str> = lines[cursor].split(',').collect();
-            assert_eq!(fields.len(), 4, "QUERY record must have four fields");
-            assert_eq!(fields[0], "QUERY");
-            assert_eq!(fields[1], schedule);
-            assert_eq!(fields[2].parse::<usize>().unwrap(), position);
-            let address = fields[3].parse::<usize>().unwrap();
-            assert!(address < 2048, "QUERY address out of range");
-            assert!(
-                queries.insert((schedule, position)),
-                "duplicate QUERY record"
+            assert_eq!(
+                lines.next().unwrap(),
+                format!("QUERY,{schedule},{position},{address}"),
+                "QUERY schedule mismatch"
             );
-            cursor += 1;
         }
-
-        for density in DENSITIES
+        for (index, density) in DENSITIES.into_iter().enumerate()
         {
-            for position in 0..BANK_WORDS
+            for (position, &address) in addresses.iter().enumerate()
             {
-                let fields: Vec<&str> = lines[cursor].split(',').collect();
-                assert_eq!(fields.len(), 5, "OUTPUT record must have five fields");
-                assert_eq!(fields[0], "OUTPUT");
-                assert_eq!(fields[1].parse::<u32>().unwrap(), density);
-                assert_eq!(fields[2], schedule);
-                assert_eq!(fields[3].parse::<usize>().unwrap(), position);
-                let word = parse_word(fields[4], "word_hex");
+                let (key, raw) = lines.next().unwrap().rsplit_once(',').expect("OUTPUT row");
+                assert_eq!(key, format!("OUTPUT,{density},{schedule},{position}"));
+                let word = parse_word(raw, "word_hex");
                 assert_eq!(word >> GATES, 0, "OUTPUT padding bits must be zero");
-                assert!(
-                    outputs.insert((density, schedule, position)),
-                    "duplicate OUTPUT record"
-                );
-                cursor += 1;
+                if verify
+                {
+                    assert_eq!(
+                        word,
+                        banks[index].words()[address],
+                        "OUTPUT mismatch at {density}, {schedule}, {position}"
+                    );
+                }
             }
         }
     }
-    assert_eq!(queries.len(), QUERY_ROWS, "unexpected QUERY count");
-    assert_eq!(outputs.len(), OUTPUT_ROWS, "unexpected OUTPUT count");
-
-    let end: Vec<&str> = lines[cursor].split(',').collect();
     assert_eq!(
-        end.as_slice(),
-        [
-            "END",
-            "banks",
-            "4",
-            "bank_words",
-            "2048",
-            "query_rows",
-            "6144",
-            "output_rows",
-            "24576"
-        ]
-        .as_slice()
+        lines.next(),
+        Some("END,banks,4,bank_words,2048,query_rows,6144,output_rows,24576")
     );
-    assert_eq!(cursor + 1, lines.len(), "unexpected records after END");
-
+    assert!(lines.next().is_none());
+    let status = if verify { "values-ok" } else { "structural-ok" };
     println!(
-        "{{\"contract\":\"sml-pvp6-anf-fixture/v1\",\"banks\":2048,\"query_rows\":6144,\"output_rows\":24576,\"status\":\"structural-ok\",\"semantic_oracle\":\"sml-owned\"}}"
+        "{{\"contract\":\"sml-pvp6-anf-fixture/v1\",\"banks\":2048,\"query_rows\":6144,\"output_rows\":24576,\"status\":\"{status}\",\"semantic_oracle\":\"sml-owned\"}}"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedules_match_contract_and_visit_every_address() {
+        for (schedule, prefix) in
+            SCHEDULES
+                .into_iter()
+                .zip([[17, 422, 827], [0, 1, 2], [2047, 1023, 1535]])
+        {
+            let mut addresses = schedule_addresses(schedule);
+            assert_eq!(addresses[..3], prefix);
+            addresses.sort_unstable();
+            assert!(addresses.into_iter().eq(0..ADDRESSES));
+        }
+    }
+
+    #[test]
+    fn independent_four_monomial_truth_and_corruption() {
+        // 1 XOR x0 XOR x1 XOR x0*x1 is one iff the two low bits are zero.
+        let mut coefficients = vec![0; GATES * WORDS];
+        for gate in coefficients.as_chunks_mut::<WORDS>().0
+        {
+            gate[0] = 15;
+        }
+        let mut truth = vec![0x1111_1111_1111_1111; GATES * WORDS];
+        let bank = replay_bank(4, &coefficients, &truth);
+        for (address, &word) in bank.words().iter().enumerate()
+        {
+            assert_eq!(word, if address % 4 == 0 { 0xffff } else { 0 });
+        }
+        truth[GATES * WORDS - 1] ^= 1;
+        assert!(std::panic::catch_unwind(|| replay_bank(4, &coefficients, &truth)).is_err());
+    }
 }

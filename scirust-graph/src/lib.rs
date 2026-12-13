@@ -102,24 +102,31 @@ impl Graph {
         order
     }
 
-    /// DFS from a node.
+    /// DFS from a node in adjacency-list order.
+    ///
+    /// Uses an explicit stack of neighbor iterators, so even long paths can
+    /// be traversed without recursive calls. Takes O(V + E) time and O(V) space.
     pub fn dfs(&self, start: usize) -> Vec<usize> {
         let mut visited = vec![false; self.n_nodes];
-        let mut order = Vec::new();
-        self.dfs_recursive(start, &mut visited, &mut order);
-        order
-    }
+        visited[start] = true;
+        let mut order = vec![start];
+        let mut stack = vec![self.adjacency[start].iter()];
 
-    fn dfs_recursive(&self, node: usize, visited: &mut Vec<bool>, order: &mut Vec<usize>) {
-        visited[node] = true;
-        order.push(node);
-        for &neighbor in &self.adjacency[node]
+        while let Some(neighbors) = stack.last_mut()
         {
-            if !visited[neighbor]
+            // Resume the parent's iterator only after visiting its child.
+            if let Some(&next) = neighbors.find(|&&node| !visited[node])
             {
-                self.dfs_recursive(neighbor, visited, order);
+                visited[next] = true;
+                order.push(next);
+                stack.push(self.adjacency[next].iter());
+            }
+            else
+            {
+                stack.pop();
             }
         }
+        order
     }
 
     /// Shortest path between two nodes (BFS).
@@ -922,6 +929,28 @@ mod tests {
         let order = g.dfs(0);
         assert_eq!(order[0], 0);
         assert!(order.contains(&3));
+    }
+
+    #[test]
+    fn dfs_preserves_recursive_preorder_on_cycles() {
+        let mut g = Graph::new(6);
+        for (u, v) in [(0, 2), (0, 1), (2, 1), (2, 3), (1, 4), (4, 4)]
+        {
+            g.add_edge(u, v);
+        }
+        assert_eq!(g.dfs(0), vec![0, 2, 1, 4, 3]);
+        assert_eq!(g.dfs(5), vec![5]);
+    }
+
+    #[test]
+    fn dfs_handles_a_long_path_without_call_stack_growth() {
+        const N: usize = 25_000;
+        let mut g = Graph::new(N);
+        for i in 1..N
+        {
+            g.add_edge(i - 1, i);
+        }
+        assert!(g.dfs(0).into_iter().eq(0..N));
     }
 
     #[test]

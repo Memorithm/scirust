@@ -36,6 +36,12 @@ impl CrossEntropyLoss {
     /// pred : (batch, n_classes) — logits bruts
     /// target_indices : (batch, 1) — indices entiers des classes (0..n_classes)
     /// Renvoie : Var scalaire = mean(CE par sample)
+    ///
+    /// # Panics
+    ///
+    /// Panique si la forme des indices est incorrecte ou si un indice stocké
+    /// en `f32` n'est pas un entier fini dans `[0, n_classes)`. Aucune classe
+    /// n'est ignorée.
     pub fn forward_with_indices<'t>(
         &self,
         tape: &'t Tape,
@@ -54,7 +60,14 @@ impl CrossEntropyLoss {
         let mut mask_data = vec![0.0f32; batch * n_classes];
         for b in 0..batch
         {
-            let label = target_indices.data[b] as usize;
+            let raw = target_indices.data[b];
+            // La conversion en usize tronque les fractions et ramène NaN et
+            // les valeurs négatives à zéro, qui est une classe valide.
+            assert!(
+                raw.is_finite() && raw >= 0.0 && raw.fract() == 0.0,
+                "CrossEntropy: target_indices[{b}] must be a finite nonnegative integer, got {raw}"
+            );
+            let label = raw as usize;
             assert!(
                 label < n_classes,
                 "label {} out of range [0, {})",
@@ -333,6 +346,30 @@ mod tests {
             "Mixed batch mean CE = {}, expected ~5",
             v.data[0]
         );
+    }
+
+    #[test]
+    fn ce_indices_reject_invalid_labels_in_later_rows() {
+        for label in [
+            -1.0,
+            -0.5,
+            0.5,
+            1.5,
+            f32::NAN,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            3.0,
+            f32::MAX,
+        ]
+        {
+            let result = std::panic::catch_unwind(|| {
+                let tape = Tape::new();
+                let pred = tape.input(Tensor::from_vec(vec![0.0; 6], 2, 3));
+                let indices = Tensor::from_vec(vec![2.0, label], 2, 1);
+                CrossEntropyLoss::new().forward_with_indices(&tape, pred, &indices);
+            });
+            assert!(result.is_err(), "accepted invalid class index {label}");
+        }
     }
 
     #[test]

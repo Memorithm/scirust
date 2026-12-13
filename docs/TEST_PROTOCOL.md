@@ -1,231 +1,103 @@
-# SciRust — Functional Acceptance Protocol
+# SciRust local acceptance protocol
 
-A single command that certifies the **entire** platform end to end:
-
-```bash
-scripts/test-protocol.sh
-```
-
-It runs every quality gate CI enforces, executes **every crate's oracle tests**,
-re-proves cross-process determinism, cross-compiles the aarch64 NEON/SVE paths,
-builds the docs warning-free, and runs the supply-chain audit — then prints one
-`PASS` / `FAIL` verdict and writes a timestamped **evidence bundle** suitable for
-an industrial acceptance sign-off.
-
-There are no stubs in this protocol. Every "functionality" it claims to verify is
-backed by the same honest oracle test that ships inside the crate: a fixed-seed
-RNG, a golden constant, or agreement against an independent reference. The
-protocol's job is to *run them all* and report the result faithfully.
-
----
+Use [the Bash script](../scripts/test-protocol.sh) from the workspace root on Linux
+to run a named selection of checks. Its verdict covers that selection and host.
+For the merge checks, see [CI](../.github/workflows/ci.yml) and the other
+[workflows](../.github/workflows/).
 
 ## Quick reference
 
-| Command | Scope |
-|---|---|
-| `scripts/test-protocol.sh` | Full protocol (default) |
-| `scripts/test-protocol.sh --quick` | `fmt + clippy + build + test + determinism` only |
-| `scripts/test-protocol.sh --with-examples` | Also smoke-run the data-free example binaries |
-| `scripts/test-protocol.sh --only test,doc` | Run just the named gates |
-| `scripts/test-protocol.sh --skip gpu,deny` | Run everything except the named gates |
-| `scripts/test-protocol.sh --strict` | A missing prerequisite **fails** instead of skipping |
-| `scripts/test-protocol.sh --no-clean` | Keep `target/doc` and the incremental cache |
-| `scripts/test-protocol.sh --list` | Print the gate plan and exit |
+```bash
+bash scripts/test-protocol.sh --list
+bash scripts/test-protocol.sh --only fmt,clippy --no-clean
+bash scripts/test-protocol.sh --quick --strict --no-clean
+bash scripts/test-protocol.sh --only determinism --strict --no-clean
+bash scripts/test-protocol.sh --only examples --strict --no-clean
+bash scripts/test-protocol.sh --skip gpu --no-clean
+```
 
-**Exit code:** `0` when every required gate passed; non-zero when a required gate
-failed (or, under `--strict`, was skipped for a missing prerequisite).
-
----
+Use the toolchain in [rust-toolchain.toml](../rust-toolchain.toml). The script
+uses GNU utilities including timeout and checks the workspace filesystem for
+24 GiB free for large runs, 3 GiB for smaller selections, and less than 95% use.
+These are preflight thresholds. Actual usage varies with the target and cache.
+Use `--no-clean` to preserve build directories. By default the script removes
+`target/doc` and `target/debug/incremental`. During the ARM check it may reclaim
+`target/debug` if space is low and removes the cross-target tree afterwards.
+Run in a dedicated checkout with no concurrent Cargo builds.
 
 ## The gates
 
-The eight gates below are exactly the commands CI enforces (`.github/workflows/ci.yml`)
-and that the developer workflow runs locally — they stay identical so a green
-local run means a green CI run. The protocol adds an explicit **determinism**
-gate and a handful of opt-in extras.
+| Selection | Coverage |
+| --- | --- |
+| `--quick` | `fmt`, `clippy`, `build`, `test`, `determinism` |
+| Default | Quick checks plus `simd`, `doc`, `aarch64`, `deny` and optional `clippy-gpu`, `gpu`, `stable` |
+| `--with-examples` | Adds optional `examples` to the default plan |
+| `--only` | Comma-separated list. Every named check becomes required. Use `--strict` to fail on missing prerequisites. |
+| `--skip` | Exclude names from the default or quick plan |
 
-| Gate | Command | What it proves | Required |
-|---|---|---|:--:|
-| `fmt` | `cargo +nightly-2026-07-02 fmt --all -- --check` | Source is in canonical form. Uses the nightly pinned in CI (`rustfmt.toml` has unstable options; rustfmt output is version-sensitive, so the version is fixed to keep local and CI identical). | ✓ |
-| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | No lint warnings anywhere — lib, bins, tests, examples. | ✓ |
-| `build` | `cargo build --workspace --all-targets` | The whole workspace compiles, every target. | ✓ |
-| `test` | `cargo test --workspace --no-fail-fast` | **Every crate's oracle tests** pass — this is the functionality gate. | ✓ |
-| `simd` | `cargo test -p scirust-simd --all-targets --features portable-simd` then `cargo test -p scirust-simd --all-targets --features nightly-simd` | Both optional nightly SIMD families compile and their kernels are correct. | ✓ |
-| `determinism` | determinism-tagged tests, run in **two processes**, compared | A computation reproduces bit-for-bit across process invocations. | ✓ |
-| `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | The public API documents cleanly, no broken links. | ✓ |
-| `aarch64` | `cargo +nightly-2026-07-02 check --workspace --all-targets --features scirust-simd/nightly-simd --target aarch64-unknown-linux-gnu` | The stable NEON and nightly SVE/SME `cfg(target_arch)` paths type-check for ARM. | ✓¹ |
-| `deny` | `cargo deny check` | Licenses and security advisories are clean. | ✓¹ |
-| `clippy-gpu` | `cargo clippy -p scirust-gpu --features wgpu --all-targets -- -D warnings` | The optional wgpu feature lints cleanly. | optional |
-| `gpu` | `cargo test -p scirust-gpu --features wgpu` | The real wgpu GEMM matches the CPU oracle on a Vulkan adapter. | optional² |
-| `stable` | `cargo +stable build/test --workspace` | The workspace builds and passes on the **stable** toolchain. | optional² |
-| `examples` | `cargo run -p <demo>` for the data-free demos | The bundled example binaries run clean. | optional³ |
-
-¹ Required, but **skipped** (not failed) when the prerequisite is absent — the
-aarch64 std component or `cargo-deny`. A skipped required gate yields the
-`PASS (with gaps)` verdict so incomplete coverage is never reported as a clean
-pass. Under `--strict` a missing prerequisite is a hard failure.
-² Skipped automatically when no Vulkan adapter / no stable toolchain is present.
-³ Only runs with `--with-examples`; data-dependent demos (MNIST/CIFAR/sentiment)
-are excluded so the gate never produces a false failure.
-
----
+Use `--list` with the same selection to preview it without creating files.
+Unknown names, empty selections, repeated lists and mixing `--only` with
+`--skip` or `--quick` return code 2. Use `--with-examples` with the default
+plan only. Use `--only examples` for a dedicated run.
 
 ## What "test ALL functionality" means here
 
-SciRust is a workspace of ~90 crates. Each crate proves its own behaviour with
-oracle tests — not mocks. The `test` gate runs `cargo test --workspace`, which
-compiles the whole graph once and executes **every** unit, integration, and
-documentation test in it. That single gate is the functional core of this
-protocol; the others guard the properties those tests assume (lint-cleanliness,
-portability, determinism, docs, licensing).
-
-The protocol does **not** re-implement each crate's checks. It runs the checks
-the crates already ship, and reports the aggregate (tests passed / failed /
-ignored, and how many test groups) into the evidence bundle.
-
-### Capability → guarantee → gate
-
-| Capability area (crates) | The guarantee | Verified by |
-|---|---|---|
-| Determinism foundation (`scirust-core`, `scirust-simd`, `scirust-runtime`) | Bit-exact, order-independent reductions; fingerprint stable across threads & processes | `test` + `determinism` + `simd` |
-| Autograd / deep learning (`scirust-core`, `scirust-learning`) | Every op finite-difference gradient-checked; trainers bit-identical for 1/2/4/8 threads | `test` + `determinism` |
-| Certifiable inference (`scirust-core`: IBP/CROWN, conformal, calibration) | Provable output bounds; distribution-free coverage; lower ECE | `test` |
-| Embedded int8 (`scirust-core`, `scirust-embedded`, `scirust-simd`) | Lossless int8 path; NEON kernels bit-exact vs scalar reference | `test` + `aarch64` |
-| Signal & predictive maintenance (`scirust-signal`, `scirust-pdm`) | FFT/bearing diagnostics; Health-Index/RUL/CUSUM detectors | `test` |
-| State estimation & navigation (`scirust-estimation`, `scirust-nav`) | Kalman/IMM/UD filters (covariance PSD by construction); GNSS-INS fusion; TDOA | `test` + `determinism` |
-| Industrial verticals (`scirust-control`, `-bms`, `-grid`, `-shm`, `-hvac`, `-spc`, `-robotics`, `-metrology`, `-water`, `-biomed`, `-reliability`) | Domain laws validated against textbook / reference values, deterministically | `test` |
-| Connectivity (`scirust-opcua`, `scirust-mqtt`) | OPC-UA sensor model; MQTT Sparkplug-B encoding | `test` |
-| MLOps & functional safety (`scirust-mlops`, `scirust-func-safety`) | Drift / shadow / signed OTA; ISO 26262 ASIL, fault injection, **hash-chained audit log**, GMP golden-batch | `test` |
-| OT security (`scirust-ids`) | Firmware attestation & PLC ladder integrity on a tamper-evident hash chain | `test` |
-| GPU (`scirust-gpu`) | wgpu GEMM matches the deterministic CPU oracle | `gpu` (optional) |
-
----
+`test` runs the locked workspace with default features. Ignored tests,
+other feature combinations and hardware campaigns need separate runs.
+`examples` runs four packages without datasets, with a five-minute timeout
+per command including any compilation. `aarch64` can install the target via
+rustup and type-checks it. Native ARM execution needs a separate runner.
+The optional GPU check requires vulkaninfo and a working Vulkan adapter.
+A software Vulkan result cannot establish physical GPU performance.
 
 ## The determinism gate, in detail
 
-Numeric determinism is the platform's headline guarantee, so the protocol proves
-it explicitly rather than trusting it. Across the workspace, 100+ tests pin a
-computation to a **golden constant** or a **fixed-seed** sequence (test names
-containing `deterministic`, `determinism`, `reproducible`, `bit_exact`,
-`bit_reproducible`, `golden`). Those run inside the `test` gate already — passing
-them proves a result is reproducible *within* a process.
-
-The `determinism` gate goes one step further: it runs that tagged subset in **two
-independent `cargo test` processes** and compares the sorted set of passing tests.
-Because each test asserts against a fixed oracle, two byte-identical green runs in
-two separate processes demonstrate the computation is bit-reproducible *across
-process invocations* — the property an auditor actually cares about. If the two
-runs disagree, or either run goes red, or the filter matches zero tests, the gate
-fails (it never silently passes a vacuous check).
-
----
+Two workspace test runs use the same name filters. Both must succeed and
+produce the same nonempty sorted list of passing tests. This checks coverage.
+Then two processes run the release [fingerprint example](../scirust-core/examples/determinism_fingerprint.rs).
+The script checks the six stage names in order, hexadecimal widths and total,
+then compares the two complete outputs. The example hashes f32 bits from
+matrix products, attention, elementwise operations and convolution.
+Matching fingerprints give evidence for these inputs and build on this host.
+They do not guarantee equality for every kernel, target or thread count.
 
 ## Evidence bundle
 
-Every run writes a timestamped directory under `target/protocol-logs/run-<UTC>/`:
-
-```
-toolchain.txt          rustc / cargo / clippy / rustfmt versions + host
-fmt.log clippy.log build.log test.log simd.log doc.log aarch64.log deny.log
-determinism-run1.log   first determinism process
-determinism-run2.log   second determinism process
-determinism-sig1.txt   sorted passing-test signature, run 1
-determinism-sig2.txt   sorted passing-test signature, run 2  (must equal sig1)
-summary.txt            machine-readable: commit, branch, gate results, totals, verdict
-```
-
-`summary.txt` is the artifact to attach to a release or hand to QA: it records the
-commit, the per-gate result with timing, the test tally, the determinism count,
-and the final verdict.
-
----
+Each execution writes a unique directory under `target/protocol-logs/`.
+Read `summary.txt` for the commit, selection count, gate results and verdict,
+and `toolchain.txt` for the tools and host. For reproducibility failures
+compare `determinism-sig{1,2}.txt` for test names, `determinism-values{1,2}.txt`
+and `determinism-values.diff` for numerical results, and the corresponding logs
+for process failures. An early error can leave a partial bundle.
 
 ## Interpreting the verdict
 
-- **`PASS`** — every required gate green. Ship it.
-- **`PASS (with gaps)`** — all *run* required gates green, but one or more were
-  skipped for a missing prerequisite (e.g. no `cargo-deny`, or the aarch64 std
-  component is not installed). Coverage is incomplete; install the prerequisite
-  or re-run with `--strict` to demand full coverage.
-- **`FAIL`** — at least one required gate failed. The offending gate's log
-  (tail printed inline, full file in the bundle) shows exactly what broke.
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| PASS | 0 | All selected checks passed |
+| PASS_WITH_GAPS | 0 | Missing prerequisite or optional failure. Review the individual checks. |
+| FAIL | 1 | Required failure or incomplete report |
+| No verdict | 2 or 3 | Invalid arguments or disk check failed |
 
-To reproduce a single failing gate quickly, run its command from the table above
-directly, or `scripts/test-protocol.sh --only <gate>`.
-
----
+For automated acceptance use `--only` and `--strict` together and require
+a complete report. A setup failure can also return 1 before a report is written.
 
 ## Notes & limits (honest scope)
 
-- The protocol mirrors the **documented local gates**. To additionally enforce
-  CI's workspace-wide `RUSTFLAGS="-D warnings"` (which turns *every* warning,
-  not just clippy lints, into an error and forces a full rebuild), run with
-  `--strict`-style strictness by exporting `RUSTFLAGS="-D warnings"` before
-  invoking. Lint-cleanliness is already enforced by the `clippy` gate.
-- `gpu` needs a Vulkan adapter (CI uses Mesa **lavapipe**, a software adapter).
-  Without one the gate is skipped, not failed.
-- `--all-features` is intentionally **not** used: `scirust-core`'s
-  `blas-openblas` / `blas-mkl` features are mutually exclusive backends that
-  require system toolchains, so `--all-features` can never build. Feature paths
-  that matter are gated explicitly (`simd`, `gpu`).
-- The data-dependent example binaries (MNIST/CIFAR/sentiment) are not run by
-  `--with-examples`; their training data is not part of the repository.
-- **Disk:** a full `--all-targets` debug tree for the whole workspace is
-  ~25–30 GB. The script sets `CARGO_INCREMENTAL=0` (as CI does) to keep the tree
-  small, reclaims the aarch64 cross-tree right after that gate, and refuses to
-  start with a clear message if free space is below the scope's need (~30 GB for
-  build/test, ~3 GB for `--only fmt,clippy`). On a constrained machine, run the
-  heavy gates one at a time and `cargo clean` between them, or run the light
-  gates locally and let CI carry the full build/test/cross matrix.
-
----
+The [script regression suite](../scripts/test_acceptance_protocol.sh) checks
+argument handling, verdicts and fingerprint drift using disposable fixtures.
+The CI Cargo jobs exercise the real kernels independently.
 
 ## On-device Jetson bench: the cost of determinism (O1)
 
-The x86 leg of the determinism-cost benchmark (`paper/PAPER_PLAN.md`, claims →
-evidence table, row **O1**) is measured; the aarch64 leg runs natively on a
-Jetson with a dedicated, self-contained script:
-
-```bash
-# on the Jetson, from the repo root (PR branch claude/new-session-n8bf71)
-sudo scripts/bench-o1-jetson.sh --pin-clocks     # stable wall-clock (nvpmodel -m 0 + jetson_clocks)
-scripts/bench-o1-jetson.sh                       # or: current power mode, recorded as-is
-```
-
-It builds `scirust-core --bin bench_reduction_overhead` in release, runs it 3×
-(run-to-run stability), executes the two neighbouring native-ARM evidences —
-**Q3** (`neon_matches_scalar_bit_exact`) and **R4**
-(`fingerprint_thread_invariance`) — and writes a timestamped evidence bundle
-`bench-o1-jetson-<UTC>/` (platform report incl. nvpmodel state, raw bench
-tables, test results). The bundle stays on the device (`.gitignore`d); the
-median table is what gets pasted into `paper/PAPER_PLAN.md` §4 (O1, Jetson
-leg) and one line into `docs/archive/LIVESTATE.md`. The script never changes device
-clocks/power state unless `--pin-clocks` is passed explicitly.
-
----
+[The O1 benchmark](../scripts/bench-o1-jetson.sh) measures reduction overhead
+on a native target and records platform state. Keep device runs separate
+from local acceptance. Schedule shared machines through RemoteOps.
 
 ## Cross-platform proof: the portable f32 path (x86_64 ↔ Jetson)
 
-The portable f32 path (`scirust-core/src/portable_f32.rs`) claims **bitwise
-identical results across platforms by construction**. The claim is *proved*
-per machine by replaying its committed contract:
-
-```bash
-# on EACH target platform (x86_64 Debian box, Jetson, …), from the repo root
-scripts/proof-portable-f32.sh            # goldens + step-65537 + step-257 sweeps
-scripts/proof-portable-f32.sh --full     # + exhaustive sweep: all 2³² f32 inputs
-```
-
-The script builds `scirust-core --bin proof_portable_f32` in release and runs
-it. The binary recomputes, on the local machine, the pointwise goldens, the
-FNV-1a fingerprints of bit-space sweeps of `exp_f32`/`ln_f32` (contract step
-65 537, dense step 257, exhaustive step 1 with `--full`) and the softmax/GEMM
-composite fingerprints, then compares everything against the constants
-**committed in the repository** (`PROOF_*` in `portable_f32.rs`, computed once
-on x86-64). Exit code 0 ⇔ `verdict=PASS` ⇔ this machine reproduces the
-x86-64 results bit for bit. A timestamped evidence bundle
-`proof-portable-f32-<UTC>/` (platform report, raw report, SHA-256 of the
-canonical lines) stays on the machine (`.gitignore`d); the verdict, commit
-and canonical SHA are what get reported in `docs/archive/LIVESTATE.md`. Comparing the
-`canonical.sha256` of two machines (same `--full` mode) is an equivalent,
-stronger statement: identical hash ⇔ every printed bit matched.
+[The portable f32 replay](../scripts/proof-portable-f32.sh) checks committed
+goldens and sweep fingerprints. Compare bundles at the same commit, toolchain
+and sweep mode. The default samples the bit space. The separate `--full`
+mode enumerates the f32 bit patterns for its unary sweeps. Neither mode
+certifies every composition of operations.

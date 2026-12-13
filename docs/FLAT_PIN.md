@@ -1,27 +1,54 @@
-# FLAT dependency pin
+# FLAT dependencies in SciRust
 
-SciRust consumes FLAT through optional `flat-autotune` features.
+Use the [consumer matrix](integration/FLAT_CONSUMER_MATRIX.md) and its
+[reviewed revisions](integration/flat-consumer-matrix-v1.json) when preparing
+an update. There are two independent consumers of `flat-attention`.
 
-Qualified bump target:
+- [scirust-gpu](../scirust-gpu/Cargo.toml) enables the WGPU runtime through
+  `flat-attention`. The bridge shares WGPU 0.20 types with SciRust.
+- [The root package](../Cargo.toml) enables contextual planning through
+  `flat-autotune`. Its `flat-attention-planner` and `flat-elastic-kernel`
+  dependencies use the planner revision. The direct Elastic dependency is
+  `elastic-core`. WGPU 0.20 also appears through the existing runtime path.
+  Keep WGPU disabled on the newer planner.
 
+## Check the checkout
+
+From the repository root, use Python 3.11+ to verify the two manifests,
+the package names and exact Git sources in [Cargo.lock](../Cargo.lock).
+The offline tests also check that the verifier rejects missing, duplicated
+and misresolved identities.
+
+```bash
+python3 scripts/verify_flat_consumer_matrix.py
+python3 -m unittest discover -s scripts/tests -p 'test_flat_*.py' -v
 ```
-elastic                  git+https://github.com/Memorithm/ElasticXxx.git  package = memorithm-elastic  rev = 354cfb372f568338b29a357b0671bf9315097b1d
-flat-attention-planner  git+https://github.com/Memorithm/FLAT-ATTENTION  rev = 7a5db9127bd9b76f6f4e58a47a371658f0c8f5e5
-flat-elastic-kernel     git+https://github.com/Memorithm/FLAT-ATTENTION  rev = 7a5db9127bd9b76f6f4e58a47a371658f0c8f5e5
+
+With Rust 1.89.0 and Cargo dependencies available, verify both active graphs
+as in the [matrix job](../.github/workflows/flat-consumer-matrix.yml).
+
+```bash
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' EXIT
+  cargo +1.89.0 tree -p scirust-gpu --features flat-attention --edges normal --locked > "$tmp/runtime"
+  cargo +1.89.0 tree -p scirust --features flat-autotune --edges normal --locked > "$tmp/planner"
+  python3 scripts/verify_flat_consumer_matrix.py --runtime-tree "$tmp/runtime" --contextual-tree "$tmp/planner"
+)
 ```
 
-The qualified FLAT source is PR #260 merge `7a5db9127bd9b76f6f4e58a47a371658f0c8f5e5`, paired with merged ElasticXxx PR #202 `354cfb372f568338b29a357b0671bf9315097b1d`. The contextual rail is qualified only against this exact merged FLAT revision.
+## Release candidate
 
-## Rule
+Supply the independently selected 40-character FLAT runtime commit in
+`FLAT_RUNTIME_SHA`. Deriving it from the checkout would only test internal
+consistency.
 
-One SHA in flight across the org. The bump is accepted only when this revision passes:
-
+```bash
+python3 scripts/check-flat-m33-pin.py "${FLAT_RUNTIME_SHA:?set the intended runtime commit}"
 ```
-cargo check -p scirust --features flat-autotune
-```
 
-WGPU must stay off on the newer FLAT revision in this crate (existing comment in `Cargo.toml`).
-
-## Qualification
-
-Issue #1424 is resolved by the dedicated pin-bump PR after `cargo check -p scirust --features flat-autotune` passes on the exact candidate head. `flat-autotune` continues to depend on FLAT with `default-features = false` for the planner dependency; this crate does not opt into FLAT WGPU features through that path. Elastic generic freshness/resource types are now consumed through the public `memorithm-elastic` facade rather than a direct `elastic-core` dependency.
+[Issue #1732](https://github.com/Memorithm/scirust/issues/1732) also requires
+[live cache, replay and EOS checks](FLAT_M33_SCIAGENT_DECODE_KV.md), adapter
+identity and a paired comparison against the previous path. Static checks
+cannot establish device residency, numerical parity or physical throughput.

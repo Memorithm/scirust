@@ -9,6 +9,10 @@ on:
       - "docs/integration/FLAT_CONSUMER_MATRIX.md"
       - "docs/integration/flat-consumer-matrix-v1.json"
       - "scripts/verify_flat_consumer_matrix.py"
+      - "scripts/tests/test_flat_consumer_matrix.py"
+      - "scripts/check-flat-m33-pin.py"
+      - "scripts/tests/test_flat_m33_pin.py"
+      - "docs/FLAT_PIN.md"
       - ".github/workflows/flat-consumer-matrix.yml"
   push:
     branches: [master]
@@ -19,6 +23,10 @@ on:
       - "docs/integration/FLAT_CONSUMER_MATRIX.md"
       - "docs/integration/flat-consumer-matrix-v1.json"
       - "scripts/verify_flat_consumer_matrix.py"
+      - "scripts/tests/test_flat_consumer_matrix.py"
+      - "scripts/check-flat-m33-pin.py"
+      - "scripts/tests/test_flat_m33_pin.py"
+      - "docs/FLAT_PIN.md"
       - ".github/workflows/flat-consumer-matrix.yml"
 
 permissions:
@@ -35,7 +43,9 @@ jobs:
         with:
           toolchain: 1.89.0
       - name: Validate manifests and lockfile
-        run: python3 scripts/verify_flat_consumer_matrix.py
+        run: |
+          python3 scripts/verify_flat_consumer_matrix.py
+          python3 -m unittest discover -s scripts/tests -p 'test_flat_*.py' -v
       - name: Resolve exact consumer graphs
         run: |
           cargo +1.89.0 tree -p scirust-gpu --features flat-attention --edges normal --locked > /tmp/flat-runtime-tree.txt

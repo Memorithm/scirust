@@ -86,21 +86,43 @@ let loss = c.sum();
 tape.backward(loss.idx()); // dA = g·Bᵀ, dB = Aᵀ·g also on the GPU
 ```
 
-## How it's tested (no claim without a test)
+## Check WGPU on software Vulkan
 
-The wgpu GEMM is exercised in CI on a **software Vulkan adapter** — Mesa
-*lavapipe* (`llvmpipe`) — so the assertion path runs without physical GPU
-hardware:
+The [lavapipe CI job](../.github/workflows/ci.yml) runs the full WGPU and
+canonical tensor suites serially on Ubuntu 24.04 with Mesa 25.2.x. To exercise
+the reference pipeline on Linux with the Mesa Vulkan driver installed, run
+this Bash block from the repository root in an isolated environment.
 
 ```bash
-sudo apt-get install -y mesa-vulkan-drivers vulkan-tools   # provides lavapipe
-cargo test -p scirust-gpu --features wgpu
+(
+  set -euo pipefail
+  for icd in /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json; do
+    if [[ -s "$icd" ]]; then break; fi
+  done
+  [[ -s "$icd" ]] || { echo "Missing Mesa lavapipe ICD" >&2; exit 2; }
+  export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+  export WGPU_BACKEND=vulkan LIBGL_ALWAYS_SOFTWARE=1
+  export SCIRUST_REQUIRE_WGPU=1
+  cargo +nightly-2026-07-02 test -p scirust-gpu --features wgpu --locked \
+    --test wgpu_reference -- -Z unstable-options --format=json --test-threads=1 --nocapture
+)
 ```
 
-The tests compare the wgpu result to `CpuBackend` with a relative-Frobenius
-tolerance (`< 1e-4`). If no adapter can be acquired, the GPU tests skip rather
-than fail; CI installs lavapipe so they actually execute. The CI job is
-`GPU (wgpu / lavapipe)` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+Without `SCIRUST_REQUIRE_WGPU`, the reference tests can skip device checks
+when no adapter is available. The hosted job additionally checks the adapter
+lines for Vulkan, driver `llvmpipe`, class `SoftwareCpu` and `hardware=false`.
+The CPU oracle checks numerical correctness. Software Vulkan timings cannot
+establish physical GPU performance.
+
+For [#1740](https://github.com/Memorithm/scirust/issues/1740), the focused
+run prints a JSON start event before each test enters WGPU. The complete
+serial package and facade tests still run. If the diagnostic or package
+step fails, CI probes `wgpu_reference` on the same hosted
+worker with one and four test threads, each limited to 120 seconds plus a
+10-second shutdown allowance. The original failure stands even when both
+probes pass. Use the serial trace, driver versions, core settings and memory
+events to investigate. Overlapping parallel markers alone cannot identify
+the crashing thread or establish a driver fault.
 
 ## Determinism note
 

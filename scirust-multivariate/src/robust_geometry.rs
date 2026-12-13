@@ -399,7 +399,9 @@ impl RobustScaler {
                 {
                     RobustScaleMethod::StandardDeviation =>
                     {
-                        (describe::mean(&column), describe::variance(&column).sqrt())
+                        // Taking the square root before rescaling also covers
+                        // representable deviations whose variance overflows.
+                        (describe::mean(&column), describe::std_dev(&column))
                     },
                     RobustScaleMethod::MedianAbsoluteDeviation =>
                     {
@@ -2018,18 +2020,59 @@ mod tests {
             ));
         }
 
-        // Standard-deviation path: a CONSTANT column at 1.7e308 has true scale
-        // zero, but the mean/variance accumulators overflow; the honest result
-        // is the typed overflow error, never an active infinite scale.
-        let constant_huge = Matrix::from_slice(&[&[1.7e308], &[1.7e308], &[1.7e308]]);
+        // For two opposite extremes the sample deviation itself exceeds
+        // f64::MAX (sqrt(2) * 1.7e308), regardless of the zero-scale policy.
+        let extremes = Matrix::from_slice(&[&[1.7e308], &[-1.7e308]]);
+        for zero_scale_policy in [
+            ZeroScalePolicy::Error,
+            ZeroScalePolicy::UnitScale,
+            ZeroScalePolicy::DropDimension,
+        ]
+        {
+            let config = RobustScalerConfig {
+                scale_method: RobustScaleMethod::StandardDeviation,
+                zero_scale_policy,
+                ..RobustScalerConfig::default()
+            };
+            assert!(matches!(
+                RobustScaler::fit(&extremes, config),
+                Err(RobustGeometryError::NonFiniteScale { dimension: 0, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn standard_deviation_respects_constant_columns_and_representable_scales() {
         let config = RobustScalerConfig {
             scale_method: RobustScaleMethod::StandardDeviation,
             ..RobustScalerConfig::default()
         };
+        let constant = Matrix::from_slice(&[&[1.7e308], &[1.7e308], &[1.7e308]]);
         assert!(matches!(
-            RobustScaler::fit(&constant_huge, config),
-            Err(RobustGeometryError::NonFiniteScale { dimension: 0, .. })
+            RobustScaler::fit(&constant, config),
+            Err(RobustGeometryError::DegenerateDimension {
+                dimension: 0,
+                scale: 0.0
+            })
         ));
+        let unit = RobustScalerConfig {
+            zero_scale_policy: ZeroScalePolicy::UnitScale,
+            ..config
+        };
+        let scaler = RobustScaler::fit(&constant, unit).unwrap();
+        assert_eq!(scaler.location, [1.7e308]);
+        assert_eq!(scaler.scale, [1.0]);
+        assert_eq!(scaler.transform(&constant).unwrap().col(0), [0.0; 3]);
+
+        // The sample deviation of [-s, 0, s] is s. Squaring s first
+        // would either overflow or underflow at these magnitudes.
+        for s in [1e200, 1e-200]
+        {
+            let data = Matrix::from_slice(&[&[-s], &[0.0], &[s]]);
+            let model = RobustScaler::fit(&data, config).unwrap();
+            assert_eq!(model.scale, [s]);
+            assert_eq!(model.transform(&data).unwrap().col(0), [-1.0, 0.0, 1.0]);
+        }
     }
 
     #[test]

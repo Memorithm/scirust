@@ -43,6 +43,13 @@ jobs:
       - name: Reject generated corpora in the source checkout
         run: ./scripts/check-sciagent-corpus-location.sh
 
+  local-protocol:
+    name: Local acceptance protocol
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - run: bash scripts/test_acceptance_protocol.sh
+
   fmt:
     name: Format Check
     runs-on: ubuntu-latest
@@ -294,6 +301,24 @@ jobs:
         run: cargo +stable build --workspace --all-targets --locked
       - name: Run tests (stable)
         run: cargo +stable test --workspace --locked
+      - name: Exercise documented CPU entry points and the default CLI binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable run --locked -p scirust-cli -- help
+          cargo +stable run --locked -p scirust-cli --bin scirust -- quickstart
+          cargo +stable run --locked -p quickstart_v2
+          cargo +stable run --locked -p scirust-core --example tape_gradient
+      - name: Check PVP6 schedules and independent Boolean truth table
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable test --locked -p scirust-simd --example pvp6_fixture_check
+          printf 'invalid\n' > "$RUNNER_TEMP/invalid.csv"
+          rc=0
+          bash scripts/check-pvp6-values.sh "$RUNNER_TEMP/invalid.csv" 2> "$RUNNER_TEMP/check.log" || rc=$?
+          test "$rc" = 1
+          grep -Fxq 'PVP6 fixture SHA-256 mismatch' "$RUNNER_TEMP/check.log"
       # The `rl` feature is off by default (it pulls scirust-learning), so the
       # workspace test run above does not exercise the scirust-sim ↔
       # scirust-learning RL bridge. Cover it explicitly, mirroring the
@@ -709,6 +734,7 @@ jobs:
   gpu-wgpu:
     name: GPU (wgpu / lavapipe)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Install nightly toolchain
@@ -737,6 +763,8 @@ jobs:
             exit 2
           fi
           echo "LAVAPIPE_ICD=$icd"
+          export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
           echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
           echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
@@ -755,19 +783,47 @@ jobs:
               exit 2
               ;;
           esac
-          vulkaninfo --summary
+          timeout -k 5s 30s vulkaninfo --summary
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      # SCIAGENT's WGPU test module acquires many independent software-Vulkan
-      # devices. Parallel execution can overload lavapipe/LLVM internally and
-      # result in a native SIGSEGV rather than a Rust assertion. Run the *full*
-      # suite serially, preserving every assertion and the required real WGPU
-      # device. Log adapter identities before each test for reproducible crash
-      # diagnosis; a missing adapter remains an error, never an implicit skip.
+      # Issue #1740: retain both complete serial gates. Run the focused suite
+      # with libtest start events first so a native crash leaves a test name.
       - name: Test wgpu backend on lavapipe (serial, all tests)
+        id: wgpu_suite
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
+          git rev-parse HEAD
+          for key in VK_DRIVER_FILES VK_ICD_FILENAMES WGPU_BACKEND LIBGL_ALWAYS_SOFTWARE \
+            SCIRUST_REQUIRE_WGPU; do
+            echo "$key=${!key}"
+          done
+          echo "core limit: $(ulimit -c)"
+          for file in /proc/sys/kernel/core_pattern /sys/fs/cgroup/memory.events; do
+            if [[ -r "$file" ]]; then
+              echo "$file"; cat "$file"
+            else
+              echo "$file unavailable"
+            fi
+          done
+          trace="$RUNNER_TEMP/wgpu-reference.log"
+          RUST_TEST_THREADS=1 cargo +nightly-2026-07-02 test \
+            -p scirust-gpu --features wgpu --locked --test wgpu_reference \
+            -- -Z unstable-options --format=json --test-threads=1 --nocapture 2>&1 | tee "$trace"
+          # libtest emits the test name before it calls into the driver.
+          grep -Eq '"type": *"test".*"event": *"started"' "$trace"
+          # Check the adapter returned by WGPU, not just vulkaninfo's list.
+          awk '
+            /wgpu adapter:/ {
+              seen++
+              if (!index($0, "[Vulkan] driver=\047llvmpipe\047 class=SoftwareCpu hardware=false")) bad++
+            }
+            END {
+              print "lavapipe acquisitions:", seen + 0
+              if (!seen || bad) exit 1
+            }
+          ' "$trace"
           RUST_TEST_THREADS=1 cargo +nightly-2026-07-02 test \
             -p scirust-gpu --features wgpu --locked \
             -- --test-threads=1 --nocapture
@@ -785,12 +841,36 @@ jobs:
       # Read-only; never turns a failure green.
       - name: Collect lavapipe crash diagnostics
         if: failure()
+        timeout-minutes: 1
         shell: bash
         run: |
           dpkg-query -W mesa-vulkan-drivers libvulkan1 || true
-          vulkaninfo --summary 2>&1 | grep -E 'driverName|driverInfo|apiVersion' || true
+          timeout -k 5s 20s vulkaninfo --summary 2>&1 | grep -E 'driverName|driverInfo|apiVersion' || true
+          cat /sys/fs/cgroup/memory.events || echo "cgroup memory.events unavailable"
           sudo dmesg --ctime 2>/dev/null | grep -Ei 'segfault|oom|killed process|lavapipe|llvmpipe' | tail -n 50 || true
           free -m || true
+
+      # Compare only after failure on the very same hosted worker. Do not
+      # retry the gate or replace its result, even if both probes pass.
+      - name: Compare serial and parallel wgpu_reference after failure
+        if: failure() && steps.wgpu_suite.outcome == 'failure'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          for threads in 1 4; do
+            echo "wgpu_reference diagnostic: threads=$threads"
+            if timeout -k 10s 120s cargo +nightly-2026-07-02 test \
+              -p scirust-gpu --features wgpu --locked --test wgpu_reference \
+              -- --test-threads="$threads" --nocapture; then
+              echo "wgpu_reference threads=$threads passed"
+            else
+              status=$?
+              echo "::error::wgpu_reference threads=$threads exited $status"
+            fi
+          done
+          exit "$status"
 
   # Native linkage and numerical equivalence of the secure OpenBLAS
   # replacement: cargo-deny alone cannot prove BLAS FFI symbols resolve.

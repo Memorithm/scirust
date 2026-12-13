@@ -9,7 +9,8 @@
 ///
 /// # Numerical limitations
 ///
-/// The implementation sums before dividing and does not compensate rounding,
+/// A constant finite sample returns its common value. Otherwise, the
+/// implementation sums before dividing and does not compensate rounding,
 /// so the result depends on sample order and is not a correctly rounded mean.
 /// When every sample is finite but the plain sum overflows, the samples are
 /// rescaled by a power of two before summing, so a representable mean such as
@@ -44,6 +45,10 @@ pub fn mean(data: &[f64]) -> f64 {
     {
         return f64::NAN;
     }
+    if let Some(value) = constant_finite(data)
+    {
+        return value;
+    }
     let n = data.len() as f64;
     let sum = data.iter().sum::<f64>();
     if sum.is_finite() || data.iter().any(|x| !x.is_finite())
@@ -56,6 +61,12 @@ pub fn mean(data: &[f64]) -> f64 {
     // overflow; `(sum / n) * scale` is bounded by the largest sample.
     let scale = pow2_floor(max_abs(data));
     (data.iter().map(|x| x / scale).sum::<f64>() / n) * scale
+}
+
+/// Avoid introducing dispersion through rounding in `(n * x) / n`.
+pub(crate) fn constant_finite(data: &[f64]) -> Option<f64> {
+    let &first = data.first()?;
+    (first.is_finite() && data.iter().all(|&x| x == first)).then_some(first)
 }
 
 /// Largest absolute value of finite samples (`0` for an empty slice).
@@ -318,11 +329,30 @@ fn quantile_sorted(sorted: &[f64], p: f64) -> f64 {
     let h = (sorted.len() as f64 - 1.0) * p;
     let lo = h.floor() as usize;
     let hi = h.ceil() as usize;
-    let a = sorted[lo];
-    let b = sorted[hi];
+    interpolate(sorted[lo], sorted[hi], h - lo as f64)
+}
+
+/// Type-7 quantile in a disposable, nonempty finite buffer, with p in [0, 1].
+/// The upper neighbor is the minimum of the unsorted right partition.
+pub(crate) fn select_quantile(data: &mut [f64], p: f64) -> f64 {
+    debug_assert!(!data.is_empty() && (0.0..=1.0).contains(&p));
+    let h = (data.len() as f64 - 1.0) * p;
+    let lo = h.floor() as usize;
+    let (_, a, right) = data.select_nth_unstable_by(lo, f64::total_cmp);
+    let weight = h - lo as f64;
+    if weight == 0.0
+    {
+        return *a;
+    }
+    // A nonintegral position lies strictly below the final order statistic.
+    let b = right.iter().copied().min_by(f64::total_cmp).unwrap();
+    interpolate(*a, b, weight)
+}
+
+fn interpolate(a: f64, b: f64, weight: f64) -> f64 {
     // In particular, never compute 0 * infinity or infinity - infinity
     // when the requested order statistic is already known exactly.
-    if lo == hi || a == b
+    if weight == 0.0 || a == b
     {
         return a;
     }
@@ -341,7 +371,6 @@ fn quantile_sorted(sorted: &[f64], p: f64) -> f64 {
             b
         };
     }
-    let weight = h - lo as f64;
     if a.is_sign_negative() != b.is_sign_negative()
     {
         // Opposite finite signs can overflow b - a even when the quantile
@@ -451,6 +480,41 @@ mod tests {
         assert!((quantile(&d, 0.5) - 2.5).abs() < 1e-12);
         assert_eq!(quantile(&d, 0.25), 1.75);
         assert_eq!(quantile(&d, 0.75), 3.25);
+    }
+
+    #[test]
+    fn constant_samples_have_no_dispersion() {
+        for value in [0.1, -0.1, 1e200, f64::MAX, 1e-320]
+        {
+            let data = [value; 3];
+            assert_eq!(mean(&data), value);
+            assert_eq!(variance(&data), 0.0);
+            assert_eq!(std_error(&data), 0.0);
+        }
+    }
+
+    #[test]
+    fn selection_matches_full_sort_across_reused_partitions() {
+        let mut rng = crate::SplitMix64::new(73);
+        for n in [1, 2, 3, 10, 101, 1024, 4095]
+        {
+            let mut values: Vec<_> = (0..n)
+                .map(|_| (rng.next_u64() % 101) as f64 - 50.0)
+                .collect();
+            for (slot, x) in values.iter_mut().zip([-0.0, 0.0, -f64::MAX, f64::MAX])
+            {
+                *slot = x;
+            }
+            let ps = [1.0, 0.0, 0.975, 0.025, 0.5, 0.1, 0.9];
+            let sorted = quantiles(&values, &ps);
+            for (p, expected) in ps.into_iter().zip(sorted)
+            {
+                assert_eq!(
+                    select_quantile(&mut values, p).to_bits(),
+                    expected.to_bits()
+                );
+            }
+        }
     }
 
     #[test]

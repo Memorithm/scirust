@@ -1523,23 +1523,76 @@ impl Tape {
         }
     }
 
+    /// Set whether subsequent operations on this tape record gradient edges.
+    ///
+    /// The setting persists until changed. Prefer [`Self::no_grad`] to disable
+    /// recording for a scope. Existing edges and gradients are untouched.
+    ///
+    /// ```
+    /// use scirust_core::autodiff::reverse::Tape;
+    /// let tape = Tape::new();
+    /// tape.set_grad_enabled(false);
+    /// assert!(!tape.is_grad_enabled());
+    /// tape.set_grad_enabled(true);
+    /// assert!(tape.is_grad_enabled());
+    /// ```
     pub fn set_grad_enabled(&self, enabled: bool) {
         *self.grad_enabled.borrow_mut() = enabled;
     }
 
+    /// Return the current recording flag for this tape.
+    ///
+    /// ```
+    /// use scirust_core::autodiff::reverse::Tape;
+    /// let tape = Tape::new();
+    /// assert!(tape.is_grad_enabled());
+    /// assert!(!tape.no_grad(|| tape.is_grad_enabled()));
+    /// ```
     pub fn is_grad_enabled(&self) -> bool {
         *self.grad_enabled.borrow()
     }
 
+    /// Run `f` with gradient recording initially disabled and return its result.
+    ///
+    /// Operations still store their values as independent inputs. Their
+    /// gradient edges to earlier operands are omitted. Each nested scope
+    /// restores its own previous setting on return or panic unwinding.
+    /// The closure's panic propagates. Stored values are not rolled back.
+    ///
+    /// ```
+    /// use scirust_core::autodiff::reverse::{Tape, Tensor};
+    /// let tape = Tape::new();
+    /// let x = tape.input(Tensor::from_vec(vec![2.0], 1, 1));
+    /// let y = tape.no_grad(|| x.scale(3.0));
+    /// y.backward();
+    /// assert_eq!(tape.value(y.idx()).data, [6.0]);
+    /// assert_eq!(tape.grad(x.idx()).data, [0.0]);
+    /// ```
+    ///
+    /// ```
+    /// use scirust_core::autodiff::reverse::Tape;
+    /// let tape = Tape::new();
+    /// tape.no_grad(|| {
+    ///     tape.no_grad(|| assert!(!tape.is_grad_enabled()));
+    ///     assert!(!tape.is_grad_enabled());
+    /// });
+    /// assert!(tape.is_grad_enabled());
+    /// ```
     pub fn no_grad<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
     {
-        let prev = self.is_grad_enabled();
+        struct RestoreGrad<'a>(&'a Tape, bool);
+
+        impl Drop for RestoreGrad<'_> {
+            fn drop(&mut self) {
+                self.0.set_grad_enabled(self.1);
+            }
+        }
+
+        let _restore = RestoreGrad(self, self.is_grad_enabled());
         self.set_grad_enabled(false);
-        let result = f();
-        self.set_grad_enabled(prev);
-        result
+        f()
     }
 
     pub fn num_parameters(&self) -> usize {
@@ -3958,28 +4011,20 @@ impl<'t> Var<'t> {
     }
 
     pub fn relu(self) -> Var<'t> {
-        // Build the output and mask from the borrowed input (no `a` clone; `out`
-        // is the one buffer we must own). Borrow drops before the mutable push.
-        let (out, mask) = {
+        // Both backward engines read the parent values directly. A second
+        // dense f32 mask would duplicate information for the tape's lifetime.
+        let out = {
             let values = self.tape.values.borrow();
             let a = values[self.idx].as_cpu();
-            let mut out = a.clone();
-            for x in &mut out.data
-            {
-                *x = x.max(0.0);
+            Tensor {
+                rows: a.rows,
+                cols: a.cols,
+                data: a.data.iter().map(|x| x.max(0.0)).collect(),
             }
-            let mut mask = Tensor::zeros(a.rows, a.cols);
-            for (m, val) in mask.data.iter_mut().zip(&a.data)
-            {
-                *m = if *val > 0.0 { 1.0 } else { 0.0 };
-            }
-            (out, mask)
         };
-        let new_idx = self.tape.push_with_saved(
-            Op::ReLU(self.idx),
-            DeviceTensor::cpu(out),
-            SavedData::Mask(mask),
-        );
+        let new_idx =
+            self.tape
+                .push_with_saved(Op::ReLU(self.idx), DeviceTensor::cpu(out), SavedData::None);
         Var {
             tape: self.tape,
             idx: new_idx,
@@ -5483,6 +5528,48 @@ pub fn concat_rows<'t>(tape: &'t Tape, rows: &[Var<'t>]) -> Var<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relu_reuses_parent_for_backward_without_a_saved_mask() {
+        let tape = Tape::new();
+        let x = tape.input(Tensor::from_vec(vec![-2.0, -0.0, 0.0, 3.0], 1, 4));
+        let y = x.relu();
+        assert!(matches!(
+            tape.nodes.borrow()[y.idx()].saved,
+            SavedData::None
+        ));
+        assert_eq!(tape.value(y.idx()).data, [0.0, 0.0, 0.0, 3.0]);
+        y.scale(2.0).sum().backward();
+        assert_eq!(tape.grad(x.idx()).data, [0.0, 0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn no_grad_restores_recording_after_unwind() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let tape = Tape::new();
+        let x = tape.input(Tensor::from_vec(vec![2.0], 1, 1));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            tape.no_grad(|| {
+                let _ = x.scale(3.0);
+                panic!("interrupted inference");
+            });
+        }));
+        assert!(result.is_err());
+        assert!(tape.is_grad_enabled());
+        x.scale(5.0).backward();
+        assert_eq!(tape.grad(x.idx()).data, [5.0]);
+
+        tape.set_grad_enabled(false);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            tape.no_grad(|| {
+                tape.set_grad_enabled(true);
+                panic!("interrupted nested recording");
+            });
+        }));
+        assert!(result.is_err());
+        assert!(!tape.is_grad_enabled());
+    }
 
     /// `backward` moves each node's gradient out of its slot to avoid a clone,
     /// then restores it. This pins that every node stays readable via

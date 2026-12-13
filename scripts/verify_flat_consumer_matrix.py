@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import re
 import tomllib
@@ -34,6 +35,12 @@ def verify_dependency(actual: dict | str, expected: dict, integration_id: str) -
         return
 
     require(isinstance(actual, dict), f"{integration_id}.{key} dependency shape")
+    require(actual.get("optional") is True, f"{integration_id}.{key} must stay opt-in")
+    require("tag" not in actual and "branch" not in actual, f"{integration_id}.{key} mixed refs")
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", expected["revision"]),
+        f"{integration_id}.{key} must have a full Git SHA",
+    )
     require(
         actual.get("git") == expected["repository"],
         f"{integration_id}.{key} repository",
@@ -66,7 +73,9 @@ def verify_manifests(matrix: dict) -> None:
         "root MSRV",
     )
 
-    lock_text = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
+    # The two FLAT consumers have different revisions. A substring in an
+    # unrelated source (or in the requested rev alone) proves neither pin.
+    expected_sources = Counter()
     for integration in matrix["integrations"]:
         manifest = load_toml(integration["manifest"])
         dependencies = manifest["dependencies"]
@@ -74,12 +83,22 @@ def verify_manifests(matrix: dict) -> None:
             key = expected["key"]
             require(key in dependencies, f"{integration['id']}.{key} missing")
             verify_dependency(dependencies[key], expected, integration["id"])
-            revision = expected.get("revision")
-            if revision:
-                require(
-                    revision in lock_text,
-                    f"{integration['id']}.{key} absent from Cargo.lock",
-                )
+            if "revision" in expected:
+                revision = expected["revision"]
+                source = f"git+{expected['repository']}?rev={revision}#{revision}"
+                expected_sources[expected["package"], source] = 1
+
+    names = {name for name, _ in expected_sources}
+    locked = Counter(
+        (package["name"], package.get("source"))
+        for package in load_toml("Cargo.lock")["package"]
+        if package["name"] in names
+    )
+    require(
+        locked == expected_sources,
+        f"Cargo.lock Git identities differ: missing {expected_sources - locked}, "
+        f"unexpected {locked - expected_sources}",
+    )
 
 
 def verify_wgpu_versions(graph: str, integration: dict) -> None:

@@ -1,22 +1,15 @@
 #!/usr/bin/env bash
 # =============================================================================
-# SciRust -- Full Functional Acceptance Protocol
+# SciRust -- Local Acceptance Protocol
 # -----------------------------------------------------------------------------
-# One command that certifies the ENTIRE platform: every crate's oracle tests,
-# every quality gate CI enforces, cross-process determinism, cross-architecture
-# compilation, documentation, and the supply-chain audit. It produces a single
-# PASS / FAIL verdict and a timestamped evidence bundle suitable for an
-# industrial acceptance sign-off.
+# Run selected local Cargo checks and record a scoped evidence bundle.
+# A local result does not cover every workflow, target or device.
 #
-# Nothing here is a stub: every "functionality" is verified by the same honest
-# oracle tests that ship inside each crate (fixed-seed RNG, golden constants,
-# agreement against an independent reference). This protocol *runs* them all.
-#
-# GATES (the eight CI enforces, plus reproducibility & opt-in extras)
+# GATES
 #   fmt          rustfmt --check                         (required)
 #   clippy       clippy --workspace --all-targets -Dwarn (required)
 #   build        build  --workspace --all-targets        (required)
-#   test         test   --workspace   (ALL oracle tests) (required)
+#   test         test   --workspace                     (required)
 #   simd         portable-simd + nightly-simd tests      (required, nightly)
 #   determinism  two-process reproducibility re-run      (required)
 #   doc          rustdoc -D warnings                     (required)
@@ -28,18 +21,18 @@
 #   examples     smoke-run the data-free example bins    (optional, --with-examples)
 #
 # USAGE
-#   scripts/test-protocol.sh                 # full protocol (default)
-#   scripts/test-protocol.sh --quick         # fmt+clippy+build+test+determinism
-#   scripts/test-protocol.sh --with-examples # also smoke-run example binaries
-#   scripts/test-protocol.sh --only test,doc # run just these gates
-#   scripts/test-protocol.sh --skip gpu,deny # run all but these
-#   scripts/test-protocol.sh --strict        # missing prereqs FAIL (no SKIP)
-#   scripts/test-protocol.sh --no-clean      # keep target/doc & incremental
-#   scripts/test-protocol.sh --list          # print the gate plan and exit
-#   scripts/test-protocol.sh -h | --help
+#   bash scripts/test-protocol.sh                 # full protocol (default)
+#   bash scripts/test-protocol.sh --quick         # fmt+clippy+build+test+determinism
+#   bash scripts/test-protocol.sh --with-examples # also smoke-run example binaries
+#   bash scripts/test-protocol.sh --only test,doc # run just these gates
+#   bash scripts/test-protocol.sh --skip gpu,deny # run all but these
+#   bash scripts/test-protocol.sh --strict        # missing required prerequisites fail
+#   bash scripts/test-protocol.sh --no-clean      # preserve existing build outputs
+#   bash scripts/test-protocol.sh --list          # print the gate plan and exit
+#   bash scripts/test-protocol.sh -h | --help
 #
-# EXIT CODE  0 = every required gate PASSED.  Non-zero = at least one required
-#            gate FAILED (or, under --strict, was skipped for a missing prereq).
+# EXIT CODE  0 for PASS or PASS_WITH_GAPS, 1 for a required failure,
+#            2 for invalid arguments and 3 for insufficient disk space.
 # =============================================================================
 
 set -uo pipefail
@@ -58,23 +51,48 @@ export RUST_BACKTRACE=1
 QUICK=0; STRICT=0; CLEAN=1; WITH_EXAMPLES=0; LIST=0
 ONLY=""; SKIP=""
 QUICK_SET="fmt,clippy,build,test,determinism"
+GATES=(fmt clippy build test simd determinism doc aarch64 deny clippy-gpu gpu stable examples)
+usage_error() { echo "$* (try --help)" >&2; exit 2; }
+validate_selection() {
+  local item
+  local -a items
+  [[ "$1" =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || usage_error "expected comma-separated gate names"
+  IFS=, read -ra items <<< "$1"
+  for item in "${items[@]}"; do
+    [[ " ${GATES[*]} " == *" $item "* ]] || usage_error "unknown gate: $item"
+  done
+}
 
 while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --only|--only=*) [[ -z "$ONLY" ]] || usage_error "use one --only with a comma-separated list" ;;
+    --skip|--skip=*) [[ -z "$SKIP" ]] || usage_error "use one --skip with a comma-separated list" ;;
+  esac
   case "$1" in
     --quick)         QUICK=1 ;;
     --strict)        STRICT=1 ;;
     --no-clean)      CLEAN=0 ;;
     --with-examples) WITH_EXAMPLES=1 ;;
     --list)          LIST=1 ;;
-    --only)          ONLY="${2:-}"; shift ;;
-    --only=*)        ONLY="${1#*=}" ;;
-    --skip)          SKIP="${2:-}"; shift ;;
-    --skip=*)        SKIP="${1#*=}" ;;
-    -h|--help)       sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --only)          validate_selection "${2:-}"; ONLY="$2"; shift ;;
+    --only=*)        validate_selection "${1#*=}"; ONLY="${1#*=}" ;;
+    --skip)          validate_selection "${2:-}"; SKIP="$2"; shift ;;
+    --skip=*)        validate_selection "${1#*=}"; SKIP="${1#*=}" ;;
+    -h|--help)       sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
 done
+
+if [[ -n "$ONLY" && ( -n "$SKIP" || $QUICK -eq 1 ) ]]; then
+  usage_error "--only cannot be combined with --quick or --skip"
+fi
+if [[ $WITH_EXAMPLES -eq 1 && ( $QUICK -eq 1 || -n "$ONLY" || ",$SKIP," == *,examples,* ) ]]; then
+  usage_error "--with-examples requires a default selection that does not skip examples"
+fi
+if [[ ",$ONLY," == *,examples,* ]]; then WITH_EXAMPLES=1; fi
+extra=optional
+if [[ -n "$ONLY" ]]; then extra=required; fi
 
 # ---- presentation -----------------------------------------------------------
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
@@ -90,12 +108,6 @@ bad()  { printf '%sx %s%s\n' "$C_RED" "$*" "$C_RESET"; }
 warn() { printf '%s* %s%s\n' "$C_YEL" "$*" "$C_RESET"; }
 info() { printf '%s%s%s\n'   "$C_CYN" "$*" "$C_RESET"; }
 
-# ---- evidence bundle --------------------------------------------------------
-STAMP="$(date +%Y%m%d-%H%M%S)"
-LOG_DIR="$ROOT/target/protocol-logs/run-$STAMP"
-mkdir -p "$LOG_DIR"
-SUMMARY="$LOG_DIR/summary.txt"
-
 # ---- result bookkeeping -----------------------------------------------------
 declare -a GATE_ID GATE_REQ GATE_STATUS GATE_DUR GATE_NOTE
 record() { GATE_ID+=("$1"); GATE_REQ+=("$2"); GATE_STATUS+=("$3"); GATE_DUR+=("$4"); GATE_NOTE+=("$5"); }
@@ -103,6 +115,7 @@ record() { GATE_ID+=("$1"); GATE_REQ+=("$2"); GATE_STATUS+=("$3"); GATE_DUR+=("$
 # Decide whether a gate is in scope given --only / --skip / --quick.
 should_run() {
   local id="$1"
+  if [[ "$id" == examples && $WITH_EXAMPLES -eq 0 ]]; then return 1; fi
   if [[ -n "$ONLY" ]]; then [[ ",$ONLY," == *",$id,"* ]] && return 0 || return 1; fi
   if [[ -n "$SKIP" && ",$SKIP," == *",$id,"* ]]; then return 1; fi
   if [[ $QUICK -eq 1 ]]; then [[ ",$QUICK_SET," == *",$id,"* ]] && return 0 || return 1; fi
@@ -146,13 +159,24 @@ skip_gate() {
 
 # ---- gate plan (for --list and the header) ----------------------------------
 print_plan() {
-  local ids=(fmt clippy build test simd determinism doc aarch64 deny clippy-gpu gpu stable examples)
+  local id
   info "Gate plan:"
-  for id in "${ids[@]}"; do
+  for id in "${GATES[@]}"; do
     if should_run "$id"; then printf '   %s*%s %s\n' "$C_GRN" "$C_RESET" "$id"
     else printf '   %s.%s %s%s%s\n' "$C_DIM" "$C_RESET" "$C_DIM" "$id (excluded)" "$C_RESET"; fi
   done
 }
+
+selected=0
+for id in "${GATES[@]}"; do
+  if should_run "$id"; then selected=$((selected+1)); fi
+done
+(( selected > 0 )) || usage_error "no gates selected"
+if [[ $LIST -eq 1 ]]; then print_plan; exit 0; fi
+
+mkdir -p "$ROOT/target/protocol-logs" || exit 1
+LOG_DIR=$(mktemp -d "$ROOT/target/protocol-logs/run-$(date -u +%Y%m%d-%H%M%S)-XXXXXX") || exit 1
+SUMMARY="$LOG_DIR/summary.txt"
 
 # =============================================================================
 #  HEADER / PREFLIGHT
@@ -160,14 +184,13 @@ print_plan() {
 [[ -t 1 ]] && { clear 2>/dev/null || true; }
 EQBAR="$(printf '%.0s=' {1..72})"
 printf '%s%s\n' "$C_BOLD" "$EQBAR"
-printf '%s        SciRust - Full Functional Acceptance Protocol\n' "$C_BOLD"
+printf '%s        SciRust - Local Acceptance Protocol\n' "$C_BOLD"
 printf '%s%s%s\n' "$C_BOLD" "$EQBAR" "$C_RESET"
 info "Workspace : $ROOT"
 info "Started   : $(date -u '+%Y-%m-%dT%H:%M:%SZ')  (commit $(git rev-parse --short HEAD 2>/dev/null || echo '?'), branch $(git branch --show-current 2>/dev/null || echo '?'))"
 info "Evidence  : $LOG_DIR"
 echo
 print_plan
-if [[ $LIST -eq 1 ]]; then echo; info "(--list) no gates executed."; exit 0; fi
 echo
 
 # Toolchain provenance -- recorded into the evidence bundle.
@@ -185,15 +208,15 @@ info "Toolchain : $(rustc -V 2>/dev/null || echo '?') / $(cargo -V 2>/dev/null |
 # Estimate free space and bail early with a clear message rather than ENOSPC
 # mid-run (which can wedge the whole container). The build/test gates are the
 # peak; lighter scopes (--only fmt,clippy) need far less.
-DISK_PCT="$(df -P "$ROOT" | awk 'NR==2{gsub("%","",$5); print $5}')"
-FREE_KB="$(df -P "$ROOT" | awk 'NR==2{print $4}')"
+DISK_PCT="$(df -Pk "$ROOT" | awk 'NR==2{gsub("%","",$5); print $5}')"
+FREE_KB="$(df -Pk "$ROOT" | awk 'NR==2{print $4}')"
 FREE_GB=$(( FREE_KB / 1024 / 1024 ))
-info "Disk      : ${DISK_PCT}% used, ${FREE_GB} GB free on $(df -P "$ROOT" | awk 'NR==2{print $6}')"
+info "Disk      : ${DISK_PCT}% used, ${FREE_GB} GB free on $(df -Pk "$ROOT" | awk 'NR==2{print $6}')"
 # How much headroom this scope needs (the heavy build/test gates dominate). With
 # CARGO_INCREMENTAL=0 the all-targets debug tree is ~20 GB; allow margin for the
 # transient doctest temps cargo writes under /tmp during the test gate.
 NEED_GB=24
-should_run build || should_run test || should_run simd || should_run aarch64 || NEED_GB=3
+should_run build || should_run test || should_run simd || should_run determinism || should_run stable || should_run aarch64 || NEED_GB=3
 if [[ "$FREE_GB" -lt "$NEED_GB" ]]; then
   bad "Insufficient disk: ${FREE_GB} GB free, this scope needs ~${NEED_GB} GB."
   warn "Reclaim with 'cargo clean' (or 'rm -rf target'), or run a lighter scope,"
@@ -225,7 +248,7 @@ fi
 # =============================================================================
 if should_run clippy; then
   run_gate clippy required "Lints clean across the workspace (-D warnings)" \
-    "cargo clippy --workspace --all-targets -- -D warnings"
+    "cargo clippy --locked --workspace --all-targets -- -D warnings"
 fi
 
 # =============================================================================
@@ -233,15 +256,15 @@ fi
 # =============================================================================
 if should_run build; then
   run_gate build required "Whole workspace builds (--all-targets)" \
-    "cargo build --workspace --all-targets"
+    "cargo build --locked --workspace --all-targets"
 fi
 
 # =============================================================================
 #  GATE 4 -- THE functionality gate: every crate's oracle tests
 # =============================================================================
 if should_run test; then
-  run_gate test required "Every crate's oracle tests (unit + integration + doc)" \
-    "cargo test --workspace --no-fail-fast"
+  run_gate test required "Workspace tests with default features (unit + integration + doc)" \
+    "cargo test --locked --workspace --no-fail-fast"
   # Tally the evidence from the test log (best-effort, never fails the gate).
   TLOG="$LOG_DIR/test.log"
   if [[ -f "$TLOG" ]]; then
@@ -251,7 +274,7 @@ if should_run test; then
         if ($i ~ /^failed/)  f+=$(i-1);
         if ($i ~ /^ignored/) g+=$(i-1); } }
       END { printf "%d %d %d", p, f, g }' "$TLOG")
-    T_GROUPS=$(grep -c 'test result:' "$TLOG" 2>/dev/null || echo 0)
+    T_GROUPS=$(grep -c 'test result:' "$TLOG" 2>/dev/null || true)
     info "    -> ${T_PASS:-0} passed, ${T_FAIL:-0} failed, ${T_IGN:-0} ignored across ${T_GROUPS:-0} test groups"
     echo "tests_passed=${T_PASS:-0}"   >>"$SUMMARY"
     echo "tests_failed=${T_FAIL:-0}"   >>"$SUMMARY"
@@ -265,24 +288,42 @@ fi
 # =============================================================================
 if should_run simd; then
   run_gate simd required "Portable-SIMD and architecture extensions (nightly)" \
-    "cargo test -p scirust-simd --all-targets --features portable-simd && cargo test -p scirust-simd --all-targets --features nightly-simd"
+    "cargo test --locked -p scirust-simd --all-targets --features portable-simd && cargo test --locked -p scirust-simd --all-targets --features nightly-simd"
 fi
 
 # =============================================================================
 #  GATE 6 -- Cross-process determinism / reproducibility
-#  Numeric determinism is pinned by the workspace's golden / fixed-seed oracle
-#  tests. We re-run that determinism-tagged subset in TWO independent processes
-#  and require an identical set of green results -- proving a computation is
-#  bit-reproducible across process invocations, not merely within one.
+#  A test listing compares coverage only. Compare the numeric fingerprints
+#  of the six stages as well, using independent processes of the same build.
 # =============================================================================
 if should_run determinism; then
   hr
   printf '  %s> [determinism]%s Cross-process reproducibility of the oracle suite\n' "$C_BOLD" "$C_RESET"
   DET_FILTERS="deterministic determinism reproducib bit_exact bit_deterministic bit_reproducible golden"
-  printf '    %s$ cargo test --workspace -- %s   (x2 processes, compared)%s\n' "$C_DIM" "$DET_FILTERS" "$C_RESET"
+  printf '    %s$ cargo test --locked --workspace -- %s   (x2 processes, compared)%s\n' "$C_DIM" "$DET_FILTERS" "$C_RESET"
   d_start=$(date +%s)
-  cargo test --workspace --no-fail-fast -- $DET_FILTERS >"$LOG_DIR/determinism-run1.log" 2>&1; drc1=$?
-  cargo test --workspace --no-fail-fast -- $DET_FILTERS >"$LOG_DIR/determinism-run2.log" 2>&1; drc2=$?
+  cargo test --locked --workspace --no-fail-fast -- $DET_FILTERS >"$LOG_DIR/determinism-run1.log" 2>&1; drc1=$?
+  cargo test --locked --workspace --no-fail-fast -- $DET_FILTERS >"$LOG_DIR/determinism-run2.log" 2>&1; drc2=$?
+  fingerprints_match() {
+    local run out
+    for run in 1 2; do
+      out="$LOG_DIR/determinism-values$run.txt"
+      cargo run --locked --release -q -p scirust-core --example determinism_fingerprint \
+        > "$out" 2> "$LOG_DIR/determinism-values$run.log" || return 1
+      awk '
+        BEGIN { split("matmul_512 bmm2d_batchpar bmm2d_rowpar attention elementwise conv2d", names) }
+        NF==3 && $1=="stage" && NR<=6 && $2==names[NR] && $3 ~ /^0x[0-9a-f]+$/ && length($3)==18 { stages++; next }
+        NF==2 && NR==7 && $1=="TOTAL" && $2 ~ /^0x[0-9a-f]+$/ && length($2)==18 { total++; next }
+        { invalid=1 }
+        END {
+          if (invalid || NR!=7 || total!=1 || stages!=6) exit 1
+        }
+      ' "$out" || return 1
+    done
+    diff -u "$LOG_DIR/determinism-values1.txt" "$LOG_DIR/determinism-values2.txt" > "$LOG_DIR/determinism-values.diff"
+  }
+  fp_rc=0
+  fingerprints_match || fp_rc=$?
   d_dur=$(( $(date +%s) - d_start ))
   # Signature = sorted set of "<test path> ... ok" lines (timing stripped).
   det_sig() { grep -hE '\.\.\. ok$' "$1" | sed -E 's/ \.\.\. ok$//; s/^test //' | sort; }
@@ -300,9 +341,12 @@ if should_run determinism; then
     record determinism required FAIL "$d_dur" "the two process runs disagreed"
     bad "[determinism] FAIL -- runs diverged across processes:"
     diff "$LOG_DIR/determinism-sig1.txt" "$LOG_DIR/determinism-sig2.txt" | head -20 | sed 's/^/        /'
+  elif [[ $fp_rc -ne 0 ]]; then
+    record determinism required FAIL "$d_dur" "numeric fingerprints missing, invalid or unequal"
+    bad "[determinism] FAIL -- inspect determinism-values* in the evidence directory"
   else
-    record determinism required PASS "$d_dur" "$DET_N tests reproduced bit-for-bit across 2 processes"
-    ok "[determinism] PASS (${d_dur}s) -- $DET_N determinism oracles identical across 2 independent processes"
+    record determinism required PASS "$d_dur" "$DET_N matching tests and 6 matching stage fingerprints"
+    ok "[determinism] PASS (${d_dur}s) -- $DET_N tests and six numeric fingerprints matched"
     echo "determinism_tests=$DET_N" >>"$SUMMARY"
   fi
 fi
@@ -312,7 +356,7 @@ fi
 # =============================================================================
 if should_run doc; then
   run_gate doc required "Public docs build with no warnings (rustdoc -D warnings)" \
-    "RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --workspace"
+    "RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --workspace"
 fi
 
 # =============================================================================
@@ -328,8 +372,8 @@ if should_run aarch64; then
       # The aarch64 check builds a whole second-architecture tree (~10 GB). The
       # host build/test/doc gates are finished by now, so on a tight disk reclaim
       # the host debug tree first to make room (optional later gates rebuild it).
-      A64_FREE_GB=$(( $(df -P "$ROOT" | awk 'NR==2{print $4}') / 1024 / 1024 ))
-      if [[ "$A64_FREE_GB" -lt 14 && -d "$ROOT/target/debug" ]]; then
+      A64_FREE_GB=$(( $(df -Pk "$ROOT" | awk 'NR==2{print $4}') / 1024 / 1024 ))
+      if [[ $CLEAN -eq 1 && "$A64_FREE_GB" -lt 14 && -d "$ROOT/target/debug" ]]; then
         warn "    reclaiming host target/debug (${A64_FREE_GB} GB free) to fit the aarch64 tree"
         rm -rf "$ROOT/target/debug" 2>/dev/null || true
       fi
@@ -341,7 +385,7 @@ if should_run aarch64; then
         "cargo check --workspace --all-targets --features scirust-simd/nightly-simd --locked --target aarch64-unknown-linux-gnu"
       # Reclaim the second-architecture tree immediately -- it is ~10 GB and not
       # needed once the check passes.
-      rm -rf "$ROOT/target/aarch64-unknown-linux-gnu" 2>/dev/null || true
+      if [[ $CLEAN -eq 1 ]]; then rm -rf "$ROOT/target/aarch64-unknown-linux-gnu" 2>/dev/null || true; fi
     else
       skip_gate aarch64 required "aarch64 std unavailable (offline rustup?)"
     fi
@@ -356,7 +400,7 @@ fi
 if should_run deny; then
   if cargo deny --version >/dev/null 2>&1; then
     run_gate deny required "License & advisory audit (cargo-deny)" \
-      "cargo deny check"
+      "cargo deny --locked --workspace check"
   else
     skip_gate deny required "cargo-deny not installed (cargo install cargo-deny)"
   fi
@@ -366,8 +410,8 @@ fi
 #  OPTIONAL -- scirust-gpu wgpu feature lint (compiles, no adapter needed)
 # =============================================================================
 if should_run clippy-gpu; then
-  run_gate clippy-gpu optional "scirust-gpu wgpu-feature lints (-D warnings)" \
-    "cargo clippy -p scirust-gpu --features wgpu --all-targets -- -D warnings"
+  run_gate clippy-gpu "$extra" "scirust-gpu wgpu-feature lints (-D warnings)" \
+    "cargo clippy --locked -p scirust-gpu --features wgpu --all-targets -- -D warnings"
 fi
 
 # =============================================================================
@@ -375,10 +419,10 @@ fi
 # =============================================================================
 if should_run gpu; then
   if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo >/dev/null 2>&1; then
-    run_gate gpu optional "wgpu GEMM vs CPU oracle on a Vulkan adapter" \
-      "cargo test -p scirust-gpu --features wgpu"
+    run_gate gpu "$extra" "wgpu GEMM vs CPU oracle on a Vulkan adapter" \
+      "SCIRUST_REQUIRE_WGPU=1 cargo test --locked -p scirust-gpu --features wgpu -- --test-threads=1"
   else
-    skip_gate gpu optional "no Vulkan adapter (install mesa-vulkan-drivers / lavapipe)"
+    skip_gate gpu "$extra" "no Vulkan adapter (install mesa-vulkan-drivers / lavapipe)"
   fi
 fi
 
@@ -387,10 +431,10 @@ fi
 # =============================================================================
 if should_run stable; then
   if rustup toolchain list 2>/dev/null | grep -q '^stable'; then
-    run_gate stable optional "Build + test on the stable toolchain" \
-      "cargo +stable build --workspace --all-targets && cargo +stable test --workspace"
+    run_gate stable "$extra" "Build + test on the stable toolchain" \
+      "cargo +stable build --locked --workspace --all-targets && cargo +stable test --locked --workspace"
   else
-    skip_gate stable optional "no stable toolchain (rustup toolchain install stable)"
+    skip_gate stable "$extra" "no stable toolchain (rustup toolchain install stable)"
   fi
 fi
 
@@ -407,24 +451,24 @@ if [[ $WITH_EXAMPLES -eq 1 ]] && should_run examples; then
   # name|package|needs_data
   ex_list=(
     "ids_demo|ids_demo|no"
-    "industrial_monitor|industrial_monitor|no"
+    "industrial_monitor|industrial-monitor|no"
     "quickstart_v2|quickstart_v2|no"
     "tensor-examples|scirust-tensor-examples|no"
   )
   for spec in "${ex_list[@]}"; do
     IFS='|' read -r nm pkg _ <<<"$spec"
     printf '    * %s ... ' "$nm"
-    if timeout 300 cargo run -q -p "$pkg" >>"$ex_log" 2>&1; then
+    if timeout 300 cargo run --locked -q -p "$pkg" >>"$ex_log" 2>&1; then
       printf '%sok%s\n' "$C_GRN" "$C_RESET"; ex_ran=$((ex_ran+1))
     else
       printf '%sFAILED%s\n' "$C_RED" "$C_RESET"; ex_fail=$((ex_fail+1))
     fi
   done
   if [[ $ex_fail -eq 0 ]]; then
-    record examples optional PASS 0 "$ex_ran example binaries ran clean"
+    record examples "$extra" PASS 0 "$ex_ran example binaries ran clean"
     ok "[examples] PASS -- $ex_ran example binaries ran clean"
   else
-    record examples optional FAIL 0 "$ex_fail example binaries failed (see examples.log)"
+    record examples "$extra" FAIL 0 "$ex_fail example binaries failed (see examples.log)"
     bad "[examples] FAIL -- $ex_fail example binaries failed"
   fi
 fi
@@ -438,7 +482,7 @@ printf '%s  ACCEPTANCE REPORT%s   %s\n' "$C_BOLD" "$C_RESET" "$(date -u '+%Y-%m-
 hr
 
 # Authoritative workspace size (one manifest_path per package, --no-deps).
-PKG_COUNT="$(cargo metadata --no-deps --format-version 1 2>/dev/null | grep -o '"manifest_path":' | wc -l | tr -d ' ')"
+PKG_COUNT="$(cargo metadata --locked --no-deps --format-version 1 2>/dev/null | grep -o '"manifest_path":' | wc -l | tr -d ' ')"
 
 req_fail=0; opt_fail=0; req_skip=0; n_pass=0; n_total=0
 printf '  %-13s %-8s %-8s %s\n' "GATE" "REQUIRED" "STATUS" "DETAIL"
@@ -460,7 +504,7 @@ done
 echo
 info "Workspace : $PKG_COUNT packages in the build graph"
 [[ -n "${T_PASS:-}" ]] && info "Tests     : ${T_PASS} passed / ${T_FAIL:-0} failed / ${T_IGN:-0} ignored (${T_GROUPS:-0} groups)"
-[[ -n "${DET_N:-}" && "${DET_N:-0}" -gt 0 ]] && info "Determinism: $DET_N oracles reproduced across 2 processes"
+[[ -n "${DET_N:-}" && "${DET_N:-0}" -gt 0 ]] && info "Determinism: $DET_N passing tests in the first process"
 info "Evidence  : $LOG_DIR"
 
 # Persist a machine-readable summary into the bundle.
@@ -469,17 +513,21 @@ info "Evidence  : $LOG_DIR"
   echo "branch=$(git branch --show-current 2>/dev/null || echo '?')"
   echo "timestamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   echo "packages=$PKG_COUNT"
+  echo "selected_gates=$selected"
   for i in "${!GATE_ID[@]}"; do
     echo "gate.${GATE_ID[$i]}=${GATE_STATUS[$i]} (${GATE_REQ[$i]}, ${GATE_DUR[$i]}s)${GATE_NOTE[$i]:+ -- ${GATE_NOTE[$i]}}"
   done
 } >>"$SUMMARY"
 
 echo
-if [[ $req_fail -eq 0 && $req_skip -eq 0 ]]; then
+if [[ $n_total -ne $selected || $n_total -eq 0 ]]; then
+  bad "Incomplete report: $n_total records for $selected selected gates"
+  echo "verdict=FAIL" >>"$SUMMARY"; exit 1
+elif [[ $req_fail -eq 0 && $req_skip -eq 0 && $n_pass -eq $selected ]]; then
   printf '%s%s  VERDICT: PASS  %s -- all required gates green (%d/%d gates passed).\n' "$C_BOLD" "$C_GRN" "$C_RESET" "$n_pass" "$n_total"
   echo "verdict=PASS" >>"$SUMMARY"; exit 0
-elif [[ $req_fail -eq 0 && $req_skip -gt 0 ]]; then
-  printf '%s%s  VERDICT: PASS (with gaps)  %s -- %d required gate(s) skipped for missing prerequisites; coverage incomplete.\n' "$C_BOLD" "$C_YEL" "$C_RESET" "$req_skip"
+elif [[ $req_fail -eq 0 ]]; then
+  printf '%s%s  VERDICT: PASS (with gaps)  %s -- %d required skips, %d optional failures, %d passes. See gate details for optional skips.\n' "$C_BOLD" "$C_YEL" "$C_RESET" "$req_skip" "$opt_fail" "$n_pass"
   echo "verdict=PASS_WITH_GAPS" >>"$SUMMARY"; exit 0
 else
   printf '%s%s  VERDICT: FAIL  %s -- %d required gate(s) failed. See the evidence bundle.\n' "$C_BOLD" "$C_RED" "$C_RESET" "$req_fail"

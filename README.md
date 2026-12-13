@@ -9,7 +9,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-000000?logo=rust)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE.md)
 
-SciRust is an experimental, pure-Rust workspace for deterministic machine
+SciRust is an experimental Rust workspace for deterministic machine
 learning, scientific computing, simulation, and industrial algorithms. Its
 design priority is inspectability: reference implementations, explicit seeds,
 oracle-based tests, and opt-in hardware backends live in the same repository.
@@ -57,48 +57,66 @@ documentation or README.
 
 ## Quick start
 
-### Requirements
-
-- Git
-- Rust installed through [rustup](https://rustup.rs/)
-- the toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml)
+Install Git and [rustup](https://rustup.rs/). Run the following commands
+from a shell with a native linker. The first build needs access to the
+Rust distribution, crates.io and the Git dependencies in [Cargo.lock](Cargo.lock).
 
 ```bash
 git clone https://github.com/Memorithm/scirust.git
 cd scirust
-cargo install --path scirust-cli
-scirust help
-scirust info
-scirust quickstart
+rustup show active-toolchain
+cargo run --locked -p quickstart_v2
 ```
 
-Without installing the CLI:
+Look for four correct predictions on the four XOR training points. The
+[walkthrough](docs/QUICKSTART.md) follows one update through the model,
+autodiff tape and Adam optimizer. All input data for this example is in
+the checkout.
+
+### Use the CLI
 
 ```bash
-cargo run -p scirust-cli -- help
-cargo run -p scirust-cli -- quickstart
+cargo run --locked -p scirust-cli -- help
+cargo run --locked -p scirust-cli --bin scirust -- quickstart
 ```
 
-The quickstart trains the repository's small deterministic classifier example.
-It is a functional smoke test, not a performance benchmark.
+The `scirust-cli` package defaults to `scirust`. The separate
+`scirust-reward` binary reads JSON Lines for automation. See the
+[command reference](docs/REFERENCE.md) for both interfaces, input files
+and example invocations.
 
-## Library example
+To install just the interactive binary and inspect the build, run
 
-The CLI is a thin entry point over workspace crates. Applications can depend on
-individual path crates while developing inside the workspace:
+```bash
+cargo install --locked --path scirust-cli --bin scirust
+scirust version
+scirust info
+```
+
+### Use a library
+
+Cargo resolves path dependencies relative to the manifest containing them.
+For example, a workspace package at `examples/my_experiment/Cargo.toml`
+would use the same path convention as the [XOR example](examples/quickstart_v2/Cargo.toml).
 
 ```toml
 [dependencies]
-scirust-core = { path = "scirust-core" }
-scirust-solvers = { path = "scirust-solvers" }
+scirust-core = { path = "../../scirust-core" }
+scirust-solvers = { path = "../../scirust-solvers" }
 ```
 
-For an end-to-end classifier, start with
-[`examples/quickstart_v2`](examples/quickstart_v2) or run:
+## Choose a CPU experiment
 
-```bash
-cargo run -p quickstart_v2
-```
+Run the commands from the workspace root with the [pinned toolchain](rust-toolchain.toml).
+
+| Task | Command | What to check |
+|---|---|---|
+| Inspect tensor views | `cargo test --locked -p scirust-tensor-core` | Empty shapes, strides, offsets and materialization bounds |
+| Explore graph connectivity | `cargo test --locked -p scirust-graph --lib` | Directed components, incoming edges and deep traversals |
+| Convert packed Boolean coefficients | `cargo test --locked -p scirust-simd --lib pvp::` | [Bit ordering, padding and paired measurements](docs/PVP_TRANSPOSE.md) |
+| Compare experiments | `cargo test --locked -p scirust-stats` | [Paired bootstrap intervals, Morris and Sobol](docs/RESEARCH_STATISTICS.md) |
+| Run a tensor program | `cargo run --locked -p scirust --example canonical_tensor_cpu --features tensor-canonical-cpu` | CPU execution through the canonical facade |
+| Prepare a digit classifier | `cargo check --locked -p mnist_classifier` | [MNIST files and training procedure](docs/MNIST.md) |
 
 ## Repository map
 
@@ -123,7 +141,7 @@ cargo run -p quickstart_v2
 | [`external/`](external/) | Vendored external project snapshots; not part of the SciRust public API |
 
 This map highlights entry points rather than listing every crate. Use
-`cargo metadata --no-deps` for the authoritative workspace inventory.
+`cargo metadata --locked --no-deps --format-version 1` for the authoritative workspace inventory.
 
 ## Features and hardware backends
 
@@ -140,14 +158,14 @@ through explicit features:
 Examples:
 
 ```bash
-cargo run --example canonical_tensor_cpu --features tensor-canonical-cpu
-cargo test -p scirust-gpu --features wgpu
-cargo test -p scirust-gpu --features cuda
+cargo test --locked -p scirust-gpu --features wgpu
+cargo test --locked -p scirust-gpu --features cuda
 ```
 
-Enabling a feature proves only that the selected code is built and tested in
-the current environment. It does not imply that compatible GPU hardware or
-drivers are present.
+Some device tests can skip when no adapter is available. See the
+[software Vulkan check](docs/GPU.md) for a required adapter and the
+[FLAT consumer checks](docs/FLAT_PIN.md) for the distinction between
+host planning, runtime compatibility and physical qualification.
 
 ## Verification
 
@@ -190,6 +208,14 @@ and exact command instead.
 Historical reports record the state and measurements of a particular revision.
 They should not be read as guarantees for the current `master` branch.
 
+## BANC v888 sparse recurrent research
+
+The [BANC v888 research guide](docs/V888_CONNECTOME_BOOTSTRAP.md) defines
+the V888-only source scope, structural controls and portable CPU/WGPU
+experiments. The [executable graph contract](docs/V888_EXECUTABLE_GRAPH_QUALIFICATION.md)
+distinguishes directed edges, contacts and events. Raw connectome files
+stay outside the checkout. Synthetic graph tests require no external data.
+
 ## Contributing and security
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a change. Report
@@ -204,7 +230,3 @@ granted by that license. See [`LICENSING.md`](LICENSING.md) for the separate
 commercial licensing path.
 
 Copyright © 2026 Tarek Zekriti.
-
-## BANC v888 sparse recurrent research
-
-The active BANC v888 research bootstrap is [`docs/V888_CONNECTOME_BOOTSTRAP.md`](docs/V888_CONNECTOME_BOOTSTRAP.md). It defines the V888-only provenance boundary and the Rust-first path for directed sparse graphs, structural controls, event-driven dynamics, spiking reference semantics, surrogate gradients, and portable CPU/WGPU execution. Raw connectome data is not vendored into SciRust, and the track introduces no NVIDIA dependency.

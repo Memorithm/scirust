@@ -19,12 +19,24 @@ fn flag_str(args: &[String], name: &str) -> Option<String> {
         .cloned()
 }
 
-fn flag_u64(args: &[String], name: &str, default: u64) -> u64 {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+// Distinguish an omitted option from an explicit flag with no value.
+fn option_value<'a>(args: &'a [String], name: &str) -> CliResult<Option<&'a str>> {
+    let Some(i) = args.iter().position(|v| v == name)
+    else
+    {
+        return Ok(None);
+    };
+    args.get(i + 1)
+        .map(String::as_str)
+        .filter(|s| !s.is_empty() && !s.starts_with("--"))
+        .map(Some)
+        .ok_or_else(|| (2, format!("missing value for {name}")))
+}
+
+fn positional_or_flag(args: &[String], name: &str) -> Option<String> {
+    flag_str(args, name)
+        .or_else(|| args.first().cloned())
+        .filter(|s| !s.is_empty() && !s.starts_with("--"))
 }
 
 fn model_name(args: &[String]) -> String {
@@ -135,9 +147,7 @@ fn cmd_ask(model: &mut SciAgentModel, prompt: &str, max_tokens: usize) {
 }
 
 fn run_ask(args: &[String]) -> u8 {
-    let prompt = flag_str(args, "--prompt")
-        .or_else(|| args.first().cloned())
-        .unwrap_or_default();
+    let prompt = positional_or_flag(args, "--prompt").unwrap_or_default();
     if prompt.is_empty()
     {
         eprintln!("usage: scirust sciagent ask <prompt> --checkpoint PATH");
@@ -198,18 +208,39 @@ fn run_chat(args: &[String]) -> u8 {
     0
 }
 
+// Convert the inclusive, one-based range to (skip, take) without computing
+// end + 1, which cannot represent the last possible line number.
+fn line_window(range: &str) -> CliResult<(usize, usize)> {
+    let invalid = || (2, String::from("expected --lines N-M with 1 <= N <= M"));
+    let (start, end) = range.split_once('-').ok_or_else(invalid)?;
+    let skip = start
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .ok_or_else(invalid)?;
+    let end = end.parse::<usize>().map_err(|_| invalid())?;
+    if end <= skip
+    {
+        return Err(invalid());
+    }
+    Ok((skip, end - skip))
+}
+
 fn run_explain(args: &[String]) -> u8 {
-    let path = flag_str(args, "--path")
-        .or_else(|| args.first().cloned())
-        .map(PathBuf::from);
+    let path = positional_or_flag(args, "--path").map(PathBuf::from);
     let path = match path
     {
         Some(p) => p,
         None =>
         {
-            eprintln!("usage: scirust sciagent explain <path> [--lines N-M]");
+            eprintln!("usage: scirust sciagent explain <path> --checkpoint PATH [--lines N-M]");
             return 2;
         },
+    };
+    let window = match option_value(args, "--lines").and_then(|v| v.map(line_window).transpose())
+    {
+        Ok(window) => window,
+        Err(error) => return report_cli_error(error),
     };
     let content = match std::fs::read_to_string(&path)
     {
@@ -217,26 +248,17 @@ fn run_explain(args: &[String]) -> u8 {
         Err(e) =>
         {
             eprintln!("Cannot read {:?}: {e}", path);
-            return 1;
+            return 2;
         },
     };
-    let excerpt = match flag_str(args, "--lines")
+    let excerpt = match window
     {
-        Some(range) =>
-        {
-            let parts: Vec<&str> = range.splitn(2, '-').collect();
-            let start: usize = parts[0].parse().unwrap_or(1);
-            let end: usize = parts
-                .get(1)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(start + 30);
-            content
-                .lines()
-                .skip(start.saturating_sub(1))
-                .take(end - start + 1)
-                .collect::<Vec<_>>()
-                .join("\n")
-        },
+        Some((skip, take)) => content
+            .lines()
+            .skip(skip)
+            .take(take)
+            .collect::<Vec<_>>()
+            .join("\n"),
         None => content.chars().take(2000).collect::<String>(),
     };
     let prompt = format!("Explain this code:\n```rust\n{excerpt}\n```");
@@ -250,12 +272,10 @@ fn run_explain(args: &[String]) -> u8 {
 }
 
 fn run_generate(args: &[String]) -> u8 {
-    let desc = flag_str(args, "--desc")
-        .or_else(|| args.first().cloned())
-        .unwrap_or_default();
+    let desc = positional_or_flag(args, "--desc").unwrap_or_default();
     if desc.is_empty()
     {
-        eprintln!("usage: scirust sciagent generate <description>");
+        eprintln!("usage: scirust sciagent generate <description> --checkpoint PATH");
         return 2;
     }
     let mut model = match load_required_model(args)
@@ -323,13 +343,30 @@ fn run_attest(args: &[String]) -> u8 {
 }
 
 fn run_quantize(args: &[String]) -> u8 {
+    let group_size = match option_value(args, "--group")
+    {
+        Ok(None) => 32,
+        Ok(Some(value)) => match value.parse::<std::num::NonZeroU32>()
+        {
+            Ok(group) => group.get() as usize,
+            Err(_) =>
+            {
+                return report_cli_error((2, String::from("expected a positive u32 for --group")));
+            },
+        },
+        Err(error) => return report_cli_error(error),
+    };
+    let output = match option_value(args, "--output")
+    {
+        Ok(output) => output,
+        Err(error) => return report_cli_error(error),
+    };
     let model = match load_required_model(args)
     {
         Ok(model) => model,
         Err(error) => return report_cli_error(error),
     };
     let cfg = model.config.clone();
-    let group_size = flag_u64(args, "--group", 32) as usize;
     let quantized = QuantizedSciAgent::from_model(&model, group_size);
 
     println!("INT4 Quantization — SCIAGENT");
@@ -338,24 +375,29 @@ fn run_quantize(args: &[String]) -> u8 {
         (cfg.d_model, cfg.n_layers),
         fmt_params(cfg.total_parameters())
     );
-    println!("  group size: {group_size}");
+    println!("  requested group size: {group_size}");
     println!(
-        "  original: {} MB",
+        "  original f32 weights: {:.3} MiB",
         quantized.estimate_original_bytes() as f64 / 1_048_576.0
     );
     println!(
-        "  compressed: {} MB",
+        "  estimated packed INT4 payload with scales: {:.3} MiB",
         quantized.total_compressed_bytes() as f64 / 1_048_576.0
     );
-    println!("  ratio: {:.2}×", quantized.compression_ratio());
+    println!(
+        "  estimated packed ratio: {:.2}×",
+        quantized.compression_ratio()
+    );
 
-    if let Some(out) = flag_str(args, "--output")
+    if let Some(out) = output
     {
-        let path = PathBuf::from(&out);
-        match quantized.save_bin(&path)
+        // save_bin also writes headers and currently uses one byte per code.
+        // Its file size differs from the packed payload estimate above.
+        let path = PathBuf::from(out);
+        match quantized.save_bin(&path).and_then(|()| path.metadata())
         {
-            Ok(_) => println!("  saved to: {out}"),
-            Err(e) => eprintln!("  error: {e}"),
+            Ok(meta) => println!("  saved to: {out} ({} bytes)", meta.len()),
+            Err(e) => return report_cli_error((2, format!("cannot export to `{out}`: {e}"))),
         }
     }
     0
@@ -388,6 +430,77 @@ pub fn run(args: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explain_lines_are_inclusive_without_overflow() {
+        assert_eq!(line_window("1-1"), Ok((0, 1)));
+        assert_eq!(line_window("3-8"), Ok((2, 6)));
+        let last = usize::MAX;
+        assert_eq!(line_window(&format!("1-{last}")), Ok((0, last)));
+        assert_eq!(line_window(&format!("{last}-{last}")), Ok((last - 1, 1)));
+        for bad in ["5-2", "0-2", "1-0", "1", "2-", "-4", "x-y", "1-2-3"]
+        {
+            assert_eq!(line_window(bad).unwrap_err().0, 2);
+        }
+    }
+
+    #[test]
+    fn reject_invalid_options_before_loading_weights() {
+        let checkpoint = ["--checkpoint".to_owned(), "absent".to_owned()];
+        for sub in ["generate", "ask", "explain"]
+        {
+            assert_eq!(
+                run(&[sub.to_owned(), checkpoint[0].clone(), checkpoint[1].clone()]),
+                2
+            );
+        }
+        for args in [
+            vec!["explain", "file", "--lines", "5-2"],
+            vec!["explain", "file", "--lines"],
+            vec!["quantize", "--group", "0"],
+            vec!["quantize", "--group", "4294967296"],
+            vec!["quantize", "--output"],
+        ]
+        {
+            let args = args
+                .into_iter()
+                .map(String::from)
+                .chain(checkpoint.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(run(&args), 2);
+        }
+    }
+
+    #[test]
+    fn quantize_reports_failed_and_successful_writes() {
+        use scirust_sciagent::train::checkpoint::{CheckpointMeta, save_checkpoint};
+
+        let dir = std::env::temp_dir().join(format!("scirust-cli-quantize-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let config = SciAgentConfig::debug();
+        let model = SciAgentModel::new(&config);
+        let meta = CheckpointMeta {
+            step: 0,
+            loss: 0.0,
+            lr: 0.001,
+            config,
+        };
+        save_checkpoint(&model, &meta, &dir).unwrap();
+        let export = |path: &std::path::Path| {
+            run_quantize(&[
+                "--checkpoint".into(),
+                dir.to_string_lossy().into_owned(),
+                "--output".into(),
+                path.to_string_lossy().into_owned(),
+            ])
+        };
+        // A directory cannot be used as an output file on any target.
+        assert_eq!(export(&dir), 2);
+        let out = dir.join("weights.bin");
+        assert_eq!(export(&out), 0);
+        assert!(out.metadata().unwrap().len() > 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn inference_requires_an_explicit_checkpoint() {

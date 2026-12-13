@@ -49,6 +49,9 @@ pub struct DirectedGraph<E> {
 
 impl<E> DirectedGraph<E> {
     /// Validate edges and build deterministic outgoing and incoming indexes.
+    ///
+    /// One in-place sort orders the edges by (source, target). Building both
+    /// indexes from this order takes O(V + E) time without a second edge sort.
     pub fn from_edges(
         node_count: usize,
         mut edges: Vec<DirectedEdge<E>>,
@@ -75,7 +78,8 @@ impl<E> DirectedGraph<E> {
             }
         }
 
-        edges.sort_by_key(|edge| (edge.source, edge.target));
+        // Valid keys are unique, so stability cannot affect the canonical order.
+        edges.sort_unstable_by_key(|edge| (edge.source, edge.target));
         for pair in edges.windows(2)
         {
             if pair[0].source == pair[1].source && pair[0].target == pair[1].target
@@ -93,16 +97,23 @@ impl<E> DirectedGraph<E> {
             edges.len(),
         );
 
-        let mut in_edge_indices: Vec<usize> = (0..edges.len()).collect();
-        in_edge_indices.sort_by_key(|&index| {
-            let edge = &edges[index];
-            (edge.target, edge.source)
-        });
-        let in_offsets = offsets_by_node(
+        let mut in_offsets = offsets_by_node(
             node_count,
-            in_edge_indices.iter().map(|&index| edges[index].target),
+            edges.iter().map(|edge| edge.target),
             edges.len(),
         );
+        // Use the row starts as write cursors. Scanning in source order keeps
+        // each incoming row sorted by source, including rows with self-loops.
+        let mut in_edge_indices = vec![0; edges.len()];
+        for (index, edge) in edges.iter().enumerate()
+        {
+            let cursor = &mut in_offsets[edge.target];
+            in_edge_indices[*cursor] = index;
+            *cursor += 1;
+        }
+        // Each cursor now holds its row's end, i.e. the next row's start.
+        in_offsets.rotate_right(1);
+        in_offsets[0] = 0;
 
         Ok(Self {
             node_count,
@@ -210,48 +221,61 @@ impl<E> DirectedGraph<E> {
     /// Strongly connected component labels canonicalized by smallest node.
     ///
     /// Both Kosaraju passes are iterative so graph depth does not consume the
-    /// process call stack on large sparse graphs.
+    /// process call stack on large sparse graphs. Traversal and canonical
+    /// labeling together take O(V + E) time and O(V) auxiliary space.
     #[must_use]
     pub fn strongly_connected_components(&self) -> Vec<usize> {
-        let mut seen = vec![false; self.node_count];
         let mut finish_order = Vec::with_capacity(self.node_count);
-
-        for start in 0..self.node_count
         {
-            if !seen[start]
+            let mut seen = vec![false; self.node_count];
+            let mut stack = Vec::new();
+            for start in 0..self.node_count
             {
-                self.finish_from_iterative(start, &mut seen, &mut finish_order);
+                if !seen[start]
+                {
+                    self.finish_from_iterative(start, &mut seen, &mut finish_order, &mut stack);
+                }
             }
         }
 
-        seen.fill(false);
-        let mut components = Vec::new();
+        let mut labels = vec![usize::MAX; self.node_count];
+        let mut stack = Vec::new();
+        let mut component_count = 0;
         for &start in finish_order.iter().rev()
         {
-            if seen[start]
+            if labels[start] == usize::MAX
             {
-                continue;
+                self.reverse_component_iterative(start, component_count, &mut labels, &mut stack);
+                component_count += 1;
             }
-            let mut component = self.reverse_component_iterative(start, &mut seen);
-            component.sort_unstable();
-            components.push(component);
         }
 
-        components.sort_by_key(|component| component[0]);
-        let mut labels = vec![usize::MAX; self.node_count];
-        for (label, component) in components.iter().enumerate()
+        // In node order the first occurrence of each provisional label is
+        // its smallest node. Reuse the now-dead finish order as a lookup table.
+        let canonical = &mut finish_order[..component_count];
+        canonical.fill(usize::MAX);
+        let mut next = 0;
+        for label in &mut labels
         {
-            for &node in component
+            if canonical[*label] == usize::MAX
             {
-                labels[node] = label;
+                canonical[*label] = next;
+                next += 1;
             }
+            *label = canonical[*label];
         }
         labels
     }
 
-    fn finish_from_iterative(&self, start: usize, seen: &mut [bool], order: &mut Vec<usize>) {
+    fn finish_from_iterative(
+        &self,
+        start: usize,
+        seen: &mut [bool],
+        order: &mut Vec<usize>,
+        stack: &mut Vec<(usize, usize)>,
+    ) {
         seen[start] = true;
-        let mut stack = vec![(start, 0usize)];
+        stack.push((start, 0));
 
         while let Some((node, next_neighbor)) = stack.last_mut()
         {
@@ -275,28 +299,30 @@ impl<E> DirectedGraph<E> {
         }
     }
 
-    fn reverse_component_iterative(&self, start: usize, seen: &mut [bool]) -> Vec<usize> {
-        seen[start] = true;
-        let mut stack = vec![start];
-        let mut component = Vec::new();
+    fn reverse_component_iterative(
+        &self,
+        start: usize,
+        label: usize,
+        labels: &mut [usize],
+        stack: &mut Vec<usize>,
+    ) {
+        labels[start] = label;
+        stack.push(start);
 
         while let Some(node) = stack.pop()
         {
-            component.push(node);
             let begin = self.in_offsets[node];
             let end = self.in_offsets[node + 1];
             for &edge_index in self.in_edge_indices[begin..end].iter().rev()
             {
                 let source = self.edges[edge_index].source;
-                if !seen[source]
+                if labels[source] == usize::MAX
                 {
-                    seen[source] = true;
+                    labels[source] = label;
                     stack.push(source);
                 }
             }
         }
-
-        component
     }
 
     fn check_node(&self, node: usize) -> Result<(), DirectedGraphError> {
@@ -316,18 +342,15 @@ fn offsets_by_node(
     nodes: impl Iterator<Item = usize>,
     edge_count: usize,
 ) -> Vec<usize> {
-    let mut counts = vec![0usize; node_count];
+    let mut offsets = vec![0usize; node_count + 1];
     for node in nodes
     {
-        counts[node] += 1;
+        offsets[node + 1] += 1;
     }
 
-    let mut offsets = Vec::with_capacity(node_count + 1);
-    offsets.push(0);
-    for count in counts
+    for node in 0..node_count
     {
-        let next = offsets.last().copied().unwrap_or(0) + count;
-        offsets.push(next);
+        offsets[node + 1] += offsets[node];
     }
     debug_assert_eq!(offsets.last().copied(), Some(edge_count));
     offsets
@@ -528,6 +551,93 @@ mod tests {
     fn strongly_connected_components_are_canonical() {
         let graph = graph();
         assert_eq!(graph.strongly_connected_components(), vec![0, 0, 0, 1, 2]);
+    }
+
+    #[test]
+    fn incoming_rows_and_components_match_all_three_node_graphs() {
+        // Adjacency matrix oracle includes every combination of self-loops.
+        const N: usize = 3;
+        for mask in 0..(1usize << (N * N))
+        {
+            let present = |u: usize, v: usize| mask & (1 << (u * N + v)) != 0;
+            let edges = (0..N * N)
+                .rev()
+                .filter(|&k| present(k / N, k % N))
+                .map(|k| DirectedEdge::new(k / N, k % N, k))
+                .collect();
+            let graph = DirectedGraph::from_edges(
+                N,
+                edges,
+                DirectedGraphOptions {
+                    allow_self_loops: true,
+                },
+            )
+            .unwrap();
+            for v in 0..N
+            {
+                let expected: Vec<_> = (0..N)
+                    .filter(|&u| present(u, v))
+                    .map(|u| u * N + v)
+                    .collect();
+                let incoming: Vec<_> = graph.incoming(v).unwrap().map(|edge| edge.value).collect();
+                assert_eq!(incoming, expected, "mask {mask}, target {v}");
+            }
+
+            // Mutual reachability via dense transitive closure, independent
+            // of both adjacency indexes and the DFS finishing order.
+            let mut reach = [[false; N]; N];
+            for (u, row) in reach.iter_mut().enumerate()
+            {
+                for (v, cell) in row.iter_mut().enumerate()
+                {
+                    *cell = u == v || present(u, v);
+                }
+            }
+            for k in 0..N
+            {
+                for u in 0..N
+                {
+                    for v in 0..N
+                    {
+                        reach[u][v] |= reach[u][k] && reach[k][v];
+                    }
+                }
+            }
+            let mut expected = [usize::MAX; N];
+            let mut next = 0;
+            for u in 0..N
+            {
+                if expected[u] == usize::MAX
+                {
+                    for v in 0..N
+                    {
+                        if reach[u][v] && reach[v][u]
+                        {
+                            expected[v] = next;
+                        }
+                    }
+                    next += 1;
+                }
+            }
+            assert_eq!(
+                graph.strongly_connected_components(),
+                expected,
+                "mask {mask}"
+            );
+        }
+    }
+
+    #[test]
+    fn interleaved_components_are_labeled_by_minimum_node() {
+        // Two interleaved cycles with one-way bridges from odd to even nodes.
+        const N: usize = 25_000;
+        let mut edges: Vec<_> = (0..N).rev().map(|u| edge(u, (u + 2) % N, 1)).collect();
+        edges.extend((1..N).step_by(2).map(|u| edge(u, 0, 2)));
+        let graph = DirectedGraph::from_edges(N, edges, DirectedGraphOptions::default()).unwrap();
+        assert_eq!(graph.in_degree(0).unwrap(), N / 2 + 1);
+        assert!(graph.incoming(0).unwrap().map(|e| e.source).is_sorted());
+        let expected: Vec<_> = (0..N).map(|u| u % 2).collect();
+        assert_eq!(graph.strongly_connected_components(), expected);
     }
 
     #[test]
