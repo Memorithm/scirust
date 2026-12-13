@@ -239,29 +239,76 @@ impl Tensor {
             .expect("tensor payload exceeds Vec capacity")
     }
 
-    fn contiguous_payload(&self) -> Option<&[u8]> {
-        if !self.is_contiguous()
-        {
-            return None;
-        }
-        // View bounds were validated at construction. A contiguous slice
-        // may start inside the backing storage or cover only a prefix.
+    /// Borrow the canonical little-endian payload in logical row-major order.
+    ///
+    /// Each chunk contains whole elements and all chunks have the same size
+    /// within one traversal. Chunk boundaries depend on the view. A nonempty
+    /// contiguous tensor yields one slice, an empty tensor yields none.
+    /// Broadcasts may yield the same storage repeatedly. Traversal needs at
+    /// most O(rank) auxiliary space, even for views too large for a Vec.
+    ///
+    /// ```
+    /// use scirust_tensor_core::{Shape, Tensor};
+    /// let row = Tensor::from_f32(vec![1., 2.], [1, 2])?;
+    /// let matrix = row.broadcast_to(Shape::new([3, 2]))?;
+    /// let mut chunks = matrix.logical_byte_chunks();
+    /// assert_eq!(chunks.len(), 3);
+    /// assert_eq!(chunks.next().unwrap(), row.to_contiguous_bytes());
+    /// # Ok::<(), scirust_tensor_core::TensorError>(())
+    /// ```
+    pub fn logical_byte_chunks(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
+        let count = self.numel();
         let width = self.dtype.size_bytes();
-        let start = self.offset_elements * width;
-        Some(&self.storage[start..start + self.numel() * width])
+        let mut run = 1;
+        let mut axes = Vec::new();
+        if count != 0
+        {
+            // Coalesce the contiguous suffix. Singleton strides never affect
+            // an address, including a very large step on a one-element slice.
+            for (&dim, &stride) in self.shape.dims().iter().zip(self.strides.values()).rev()
+            {
+                if dim == 1
+                {
+                    continue;
+                }
+                if axes.is_empty() && stride == run
+                {
+                    run *= dim;
+                }
+                else
+                {
+                    axes.push((dim, stride, 0usize));
+                }
+            }
+        }
+        let mut offset = self.offset_elements;
+        let storage = &self.storage[..];
+        (0..count / run).map(move |index| {
+            // Advance fastest axis first. Rewind before carrying, so even
+            // intermediate offsets stay inside the validated view bounds.
+            if index != 0
+            {
+                for (dim, stride, coordinate) in &mut axes
+                {
+                    if *coordinate < *dim - 1
+                    {
+                        *coordinate += 1;
+                        offset += *stride;
+                        break;
+                    }
+                    offset -= *coordinate * *stride;
+                    *coordinate = 0;
+                }
+            }
+            &storage[offset * width..(offset + run) * width]
+        })
     }
 
     fn try_contiguous_bytes(&self) -> Result<Vec<u8>, TensorError> {
-        if let Some(payload) = self.contiguous_payload()
-        {
-            return Ok(payload.to_vec());
-        }
-        let width = self.dtype.size_bytes();
         let mut out = Vec::with_capacity(checked_payload_len(self.numel(), self.dtype)?);
-        for storage_index in self.logical_storage_offsets()
+        for chunk in self.logical_byte_chunks()
         {
-            let byte_start = storage_index * width;
-            out.extend_from_slice(&self.storage[byte_start..byte_start + width]);
+            out.extend_from_slice(chunk);
         }
         Ok(out)
     }
@@ -274,23 +321,14 @@ impl Tensor {
                 actual: self.dtype,
             });
         }
-        let (values, remainder) = self.storage.as_chunks::<4>();
-        debug_assert!(remainder.is_empty());
         let count = self.numel();
-        if self.is_contiguous()
-        {
-            let start = self.offset_elements;
-            return Ok(values[start..start + count]
-                .iter()
-                .copied()
-                .map(f32::from_le_bytes)
-                .collect());
-        }
         checked_payload_len(count, self.dtype)?;
         let mut out = Vec::with_capacity(count);
-        for index in self.logical_storage_offsets()
+        for chunk in self.logical_byte_chunks()
         {
-            out.push(f32::from_le_bytes(values[index]));
+            let (values, remainder) = chunk.as_chunks::<4>();
+            debug_assert!(remainder.is_empty());
+            out.extend(values.iter().copied().map(f32::from_le_bytes));
         }
         Ok(out)
     }
@@ -517,46 +555,6 @@ impl Tensor {
             device,
         })
     }
-
-    fn logical_storage_offsets(&self) -> LogicalOffsets<'_> {
-        LogicalOffsets {
-            shape: self.shape.dims(),
-            strides: self.strides.values(),
-            base: self.offset_elements,
-            linear: 0,
-            total: self.numel(),
-        }
-    }
-}
-
-struct LogicalOffsets<'a> {
-    shape: &'a [usize],
-    strides: &'a [usize],
-    base: usize,
-    linear: usize,
-    total: usize,
-}
-
-impl Iterator for LogicalOffsets<'_> {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.linear >= self.total
-        {
-            return None;
-        }
-        let mut remainder = self.linear;
-        let mut offset = self.base;
-        for axis in (0..self.shape.len()).rev()
-        {
-            let dim = self.shape[axis];
-            let coordinate = remainder % dim;
-            remainder /= dim;
-            offset += coordinate * self.strides[axis];
-        }
-        self.linear += 1;
-        Some(offset)
-    }
 }
 
 // A virtual broadcast need not fit in a Vec. Check the byte bound only
@@ -751,5 +749,78 @@ mod tests {
             row.to_contiguous_bytes(),
             [3i64.to_le_bytes(), 4i64.to_le_bytes()].concat()
         );
+    }
+
+    #[test]
+    fn chunks_borrow_only_the_logical_range_and_skip_singletons() {
+        let t = Tensor::from_i64((0..24).collect(), [2, 3, 4]).unwrap();
+        let view = t.slice(1, 1, 2, 7).unwrap();
+        let chunks: Vec<_> = view.logical_byte_chunks().collect();
+        assert_eq!(chunks.len(), 2);
+        assert!(std::ptr::eq(chunks[0], &t.storage[32..64]));
+        assert!(std::ptr::eq(chunks[1], &t.storage[128..160]));
+        assert_eq!(t.logical_byte_chunks().len(), 1);
+        assert_eq!(
+            t.slice(0, 2, 2, 1).unwrap().logical_byte_chunks().next(),
+            None
+        );
+        let last = Tensor::from_i64(vec![0, 1], [2])
+            .unwrap()
+            .slice(0, 1, 2, usize::MAX)
+            .unwrap();
+        assert_eq!(
+            last.logical_byte_chunks().next().unwrap(),
+            1i64.to_le_bytes()
+        );
+    }
+
+    #[test]
+    fn huge_virtual_payload_can_be_consumed_lazily() {
+        let scalar = Tensor::scalar_f32(-0.);
+        let view = scalar.broadcast_to(Shape::new([usize::MAX])).unwrap();
+        let mut chunks = view.logical_byte_chunks();
+        assert_eq!(chunks.len(), usize::MAX);
+        for _ in 0..3
+        {
+            assert_eq!(chunks.next().unwrap(), (-0.0f32).to_le_bytes());
+        }
+        assert_eq!(chunks.len(), usize::MAX - 3);
+    }
+
+    #[test]
+    fn permuted_stepped_broadcast_matches_nested_loops_at_every_width() {
+        for dtype in [DType::U8, DType::Bf16, DType::F32, DType::I64]
+        {
+            let width = dtype.size_bytes();
+            let bytes: Vec<_> = (0..60 * width).map(|i| i as u8).collect();
+            let source = Tensor::from_bytes(
+                bytes.clone(),
+                dtype,
+                Shape::new([3, 4, 5]),
+                TensorDevice::Host,
+            )
+            .unwrap();
+            let view = source
+                .slice(1, 1, 4, 2)
+                .unwrap()
+                .permute(&[1, 0, 2])
+                .unwrap()
+                .broadcast_to(Shape::new([2, 2, 3, 5]))
+                .unwrap();
+            let mut expected = Vec::new();
+            for _ in 0..2
+            {
+                for j in [1, 3]
+                {
+                    for i in 0..3
+                    {
+                        let start = (4 * i + j) * 5 * width;
+                        expected.extend_from_slice(&bytes[start..start + 5 * width]);
+                    }
+                }
+            }
+            assert_eq!(view.logical_byte_chunks().len(), 12);
+            assert_eq!(view.to_contiguous_bytes(), expected);
+        }
     }
 }
