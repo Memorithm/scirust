@@ -157,6 +157,9 @@ pub struct Core2ReferenceSession {
     constants: Core2Constants,
     // Index of the last consuming node. Outputs live until extraction.
     last_use: Vec<usize>,
+    // At these ReLU nodes the matrix input is needed only as a sign test
+    // after this step. Its slot can share the activation's storage.
+    share_relu: Vec<bool>,
 }
 
 impl Core2ReferenceSession {
@@ -180,21 +183,45 @@ impl Core2ReferenceSession {
         // Validation guarantees topological order. Unused values expire as
         // soon as they have been computed and checked, including dead inputs.
         let mut last_use: Vec<_> = (0..graph.nodes().len()).collect();
+        let mut last_full_read = last_use.clone();
         for (index, node) in graph.nodes().iter().enumerate()
         {
-            for input in &node.inputs
+            for (position, input) in node.inputs.iter().enumerate()
             {
-                last_use[input.get() as usize] = index;
+                let slot = input.get() as usize;
+                last_use[slot] = index;
+                // Only the primal argument of ReluGrad observes just x > 0.
+                // Its tangent argument must retain the exact original bits.
+                if position != 0 || !matches!(node.operation, Operation::ReluGrad)
+                {
+                    last_full_read[slot] = index;
+                }
             }
         }
         for output in graph.outputs()
         {
-            last_use[output.get() as usize] = graph.nodes().len();
+            let slot = output.get() as usize;
+            last_use[slot] = graph.nodes().len();
+            last_full_read[slot] = graph.nodes().len();
+        }
+        let mut share_relu = vec![false; graph.nodes().len()];
+        for (index, node) in graph.nodes().iter().enumerate()
+        {
+            if matches!(node.operation, Operation::Relu) && last_use[index] > index
+            {
+                let input = node.inputs[0].get() as usize;
+                share_relu[index] = matches!(
+                    graph.nodes()[input].operation,
+                    Operation::MatMul | Operation::BatchMatMul
+                ) && last_full_read[input] == index
+                    && last_use[input] > index;
+            }
         }
         Ok(Self {
             graph,
             constants,
             last_use,
+            share_relu,
         })
     }
 
@@ -219,6 +246,12 @@ impl Core2ReferenceSession {
                 {
                     values[slot] = None;
                 }
+            }
+            if self.share_relu[index]
+            {
+                // max(x, 0) > 0 iff x > 0, including NaNs and signed zeros.
+                // No remaining read of this slot can observe any other bits.
+                values[node.inputs[0].get() as usize] = Some(value.clone());
             }
             if self.last_use[index] != index
             {
@@ -1024,5 +1057,90 @@ mod tests {
             execute_one(Operation::MatMul, &[lhs, rhs], &[1, 1]),
             Err(Core2RuntimeError::Tensor(TensorError::ShapeOverflow))
         );
+    }
+
+    #[test]
+    fn relu_shares_only_when_the_product_is_read_as_a_gate() {
+        for batched in [false, true]
+        {
+            let dims = if batched { vec![1, 1, 6] } else { vec![1, 6] };
+            let left = if batched { vec![1, 1, 1] } else { vec![1, 1] };
+            let mut g = Graph::new();
+            let x = g.add_input("x", ty(&left)).unwrap();
+            let w = g.add_input("w", ty(&dims)).unwrap();
+            let t = g.add_input("t", ty(&dims)).unwrap();
+            let op = if batched
+            {
+                Operation::BatchMatMul
+            }
+            else
+            {
+                Operation::MatMul
+            };
+            let z = g.add_node(op, vec![x, w], ty(&dims)).unwrap();
+            let h = g.add_node(Operation::Relu, vec![z], ty(&dims)).unwrap();
+            let dx = g
+                .add_node(Operation::ReluGrad, vec![z, t], ty(&dims))
+                .unwrap();
+            let dx2 = g
+                .add_node(Operation::ReluGrad, vec![z, dx], ty(&dims))
+                .unwrap();
+            let mut inputs = Core2Inputs::new();
+            inputs
+                .insert(x, Tensor::from_f32(vec![1.], left).unwrap())
+                .unwrap();
+            inputs
+                .insert(
+                    w,
+                    Tensor::from_f32(
+                        vec![-2., -0., 0., f32::NAN, 3., f32::INFINITY],
+                        dims.clone(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            inputs
+                .insert(
+                    t,
+                    Tensor::from_f32(vec![1., 1., 1., 1., -0., -3.], dims.clone()).unwrap(),
+                )
+                .unwrap();
+            g.set_outputs(vec![h, dx, dx2]).unwrap();
+            let session = Core2ReferenceSession::prepare(g.clone(), Core2Constants::new()).unwrap();
+            assert!(session.share_relu[h.get() as usize]);
+            let result = session.execute(&inputs).unwrap();
+            let expected: Vec<_> = [0.0f32, 0., 0., 0., -0., -3.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            for id in [dx, dx2]
+            {
+                assert_eq!(result.get(id).unwrap().to_contiguous_bytes(), expected);
+            }
+
+            // Returning the original matrix forbids replacing its contents.
+            g.set_outputs(vec![h, dx, z]).unwrap();
+            let session = Core2ReferenceSession::prepare(g.clone(), Core2Constants::new()).unwrap();
+            assert!(!session.share_relu[h.get() as usize]);
+            let original = session
+                .execute(&inputs)
+                .unwrap()
+                .get(z)
+                .unwrap()
+                .to_f32_vec()
+                .unwrap();
+            assert_eq!(original[0], -2.);
+            assert!(original[3].is_nan());
+
+            // A second use as a tangent must see negative entries unchanged.
+            let pass = g
+                .add_node(Operation::ReluGrad, vec![t, z], ty(&dims))
+                .unwrap();
+            g.set_outputs(vec![h, dx, pass]).unwrap();
+            let session = Core2ReferenceSession::prepare(g, Core2Constants::new()).unwrap();
+            assert!(!session.share_relu[h.get() as usize]);
+            let result = session.execute(&inputs).unwrap();
+            assert_eq!(result.get(pass).unwrap().to_f32_vec().unwrap()[0], -2.);
+        }
     }
 }
