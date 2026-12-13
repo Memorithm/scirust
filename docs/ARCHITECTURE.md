@@ -1,281 +1,175 @@
-# Architecture — How the autograd tape works
+# Reverse-mode autodiff on the 2D tape
 
-## The big picture
+The [XOR example](QUICKSTART.md) records each forward pass on an explicit
+`scirust_core::autodiff::reverse::Tape`. A backward pass follows those
+operations in reverse and adds contributions wherever paths meet. This guide
+covers the [2D implementation](../scirust-core/src/autodiff/reverse.rs).
+The [N-dimensional tape](../scirust-core/src/autodiff/nd.rs) and
+[canonical tensor runtime](../scirust-tensor-runtime/src/lib.rs) have
+separate interfaces.
 
-SciRust uses **reverse-mode autograd** with an explicit tape, like PyTorch's
-older `Variable` API or modern Zygote.jl. The key idea: every operation
-records a node on a tape, and `backward()` walks the tape in reverse to
-compute gradients via the chain rule.
+## Check a gradient by hand
 
-```
-         Forward                    Backward
-         ───────                    ────────
-
-x = tape.input(...)                 ←  grad of x accumulated last
-y = x * 2                           ←  grad of y → grad of x via chain rule
-z = y + 1                           ←  grad of z → grad of y via chain rule
-loss = z.sum()                      ←  grad of loss = 1 (scalar seed)
-loss.backward()                     ↑  walk reverse, propagate
-
-let g = tape.grad(x.idx());
-```
-
-## Components
-
-### `Tape`
-
-A `Tape` owns three parallel `Vec`s indexed by node ID:
+Use the same variable twice in a product. This checks both the derivative of
+the loss and the accumulation of two paths into one input. The following [runnable example](../scirust-core/examples/tape_gradient.rs)
+is included in the repository.
 
 ```rust
-struct Tape {
-    nodes:  RefCell<Vec<Node>>,        // op + saved data per node
-    values: RefCell<Vec<DeviceTensor>>, // forward result of each node (CPU or GPU)
-    grads:  RefCell<Vec<Tensor>>,      // gradient buffer (always CPU in v9)
+use scirust_core::autodiff::reverse::{Tape, Tensor};
+use scirust_core::nn::{Loss, MseLoss};
+
+fn main() {
+    let tape = Tape::new();
+    let x = tape.input(Tensor::from_vec(vec![2.0, -1.0], 1, 2));
+    let target = tape.input(Tensor::from_vec(vec![1.0, 3.0], 1, 2));
+    let pred = x.hadamard(x);
+    let loss = MseLoss::new().forward(&tape, pred, target);
+
+    assert_eq!(loss.shape(), (1, 1));
+    assert_eq!(tape.value(loss.idx()).data, [6.5]);
+    tape.backward(loss.idx());
+    assert_eq!(tape.grad(pred.idx()).data, [3.0, -2.0]);
+    assert_eq!(tape.grad(x.idx()).data, [12.0, 4.0]);
 }
 ```
 
-A `Node` records the op variant and any saved tensors needed for backward:
+Run it from the workspace root. The program exits silently when all assertions
+pass.
 
-```rust
-struct Node {
-    op:    Op,
-    shape: (usize, usize),
-    saved: SavedData,    // mask, indices, im2col GPU tensor, etc.
-}
+```bash
+cargo run --locked -p scirust-core --example tape_gradient
 ```
 
-### `Var<'t>`
+For each element, let $p_i = x_i^2$ and let $t_i$ be the target. The two
+predictions are $[4, 1]$, so the residuals are $[3, -2]$. The mean squared
+error is $L = (3^2 + (-2)^2)/2 = 6.5$.
 
-A `Var<'t>` is a lightweight handle into the tape. The `'t` lifetime ties
-it to the tape it came from, preventing dangling references at compile time.
+| Quantity | Calculation | Result |
+|---|---|---|
+| Gradient at the predictions | $2(p_i - t_i)/2$ | `[3, -2]` |
+| Contribution from each occurrence of `x` | $x_i(p_i - t_i)$ | `[6, 2]` |
+| Total gradient at the input | $2x_i(p_i - t_i)$ | `[12, 4]` |
 
-```rust
-pub struct Var<'t> {
-    tape: &'t Tape,
-    idx:  usize,
-}
+The values in this example are exactly representable in `f32`. For more
+general computations, choose and justify an error tolerance against an
+independent reference.
+
+## What the tape stores
+
+A `Tensor` owns row-major `Vec<f32>` data and its row and column counts.
+`Tensor::from_vec(data, rows, cols)` requires the length to equal the checked
+product of the dimensions. `tape.input(tensor)` moves this value into the
+tape and returns a `Var<'t>`. The handle contains a tape reference and an
+index. It implements `Copy`, so `x.hadamard(x)` reuses a single node without
+duplicating the input buffer.
+
+Each index addresses three entries.
+
+| Entry | Purpose |
+|---|---|
+| `Node` | Operation, output shape and any `SavedData` needed by its backward rule |
+| `DeviceTensor` | Forward result, currently a wrapper around a host `Tensor` |
+| `Tensor` gradient | Buffer with the node's shape, initialized to zero |
+
+For example, the backward rule for `relu()` reads the parent value and
+passes the gradient through only where that input is positive. The derivative
+used at zero is 0. Reusing the parent avoids retaining an additional
+four-byte mask per element on the tape. The product above records `Op::MulBroadcast` with the
+same parent index twice.
+
+`tape.value(i)` and `tape.grad(i)` return owned copies. Reading them in a
+hot loop can copy large buffers. Use `var.shape()` when only the dimensions
+are needed. `tape.try_value(i)` returns an error for an invalid index.
+
+## What backward computes
+
+`loss.backward()` delegates to `tape.backward(loss.idx())`. Use either form.
+
+1. The tape clears **all** gradient buffers in place. Multiple calls start
+   fresh, even if an earlier call used a different output.
+2. It fills the selected output's gradient with ones. For a non-scalar
+   output this computes the derivative of the sum of its elements. Reduce
+   or weight the output explicitly when another objective is intended.
+3. It walks from the selected index down to zero, skipping nodes whose
+   incoming gradient is entirely zero. Each operation contributes to its
+   parents. Broadcast products reduce those contributions to the original
+   operand shapes before adding them.
+4. Intermediate gradients remain readable after the pass. The example uses
+   this to check `pred` and `x` independently.
+
+To combine several scalar losses, form their weighted sum on one tape and
+differentiate that scalar once. If separate passes are required, save and
+combine their gradients outside the tape.
+
+## Choose a loss
+
+Import the [`Loss` trait](../scirust-core/src/nn/loss/mod.rs) to call
+`loss_fn.forward(&tape, prediction, target)`. Use nonempty inputs and keep
+both variables on the same tape.
+
+- [`MseLoss`](../scirust-core/src/nn/loss/mse.rs) expects matching shapes.
+  It squares the elementwise residual and averages over **all elements**.
+- [`CrossEntropyLoss`](../scirust-core/src/nn/loss/cross_entropy.rs) takes
+  raw logits and one-hot targets, both shaped `(batch, classes)`. It
+  subtracts a row maximum, computes log-softmax and averages the negative
+  target-weighted log probabilities over **batch rows**. Feeding softmax
+  probabilities would apply the normalization twice.
+- `CrossEntropyLoss::forward_with_indices` takes the tape, the logits and
+  a borrowed `Tensor` of shape `(batch, 1)`. Supply finite integer-valued
+  class IDs from 0 through `classes - 1`. This interface builds a dense
+  one-hot target internally.
+
+## Keep training state consistent
+
+Follow the [module contract](../scirust-core/src/nn/module.rs) and the
+[optimizer implementation](../scirust-core/src/autodiff/optim.rs).
+
+1. Create a fresh tape for each training step. Keep the model and optimizer
+   across steps. During `model.forward(&tape, input)`, a
+   [linear layer](../scirust-core/src/nn/linear.rs) registers its weights
+   and bias on that tape and remembers their indices.
+2. Compute the loss and run backward. If using `tape.clip_grad_norm(limit)`,
+   remember that its norm includes the tape's input and intermediate
+   gradients as well as parameter gradients.
+3. Call `optimizer.step(&model.parameter_indices(), &tape)` after the
+   forward pass has registered the current parameters. Adam keys its moment
+   buffers by numeric tape index. Keep the parameter-to-index mapping stable
+   across steps, especially when adding conditional operations.
+4. Call `model.sync(&tape)` before dropping the tape. This persists the
+   updated parameters in the model. Recompute the forward pass to evaluate
+   the new weights. Replacing a stored parameter does not recompute the
+   downstream node values.
+
+## Common pitfalls
+
+- **Tape identity.** The lifetime prevents a handle from outliving its tape.
+  Two live tapes can still have compatible lifetimes. `try_add` and
+  `try_matmul` check identity at runtime and return an error on a mismatch.
+  Their `add` and `matmul` wrappers unwrap errors and can panic.
+- **Detaching a branch.** `v.detach()` copies the value into a new input on
+  the same tape. Gradients through that input stop there. Other uses of
+  the original `v` can still contribute gradients.
+- **Evaluation mode.** `tape.no_grad(|| ...)` records newly pushed results
+  as input nodes without parent edges. Values and gradient slots still use
+  memory. The previous recording flag is restored on normal return or
+  panic unwinding. Separately, `model.train(false)` switches mode-aware layers such
+  as [Dropout](../scirust-core/src/nn/dropout.rs) to evaluation. Switch back
+  with `model.train(true)` before resuming training.
+- **Device execution.** A new tape has no GPU engine. Plain `matmul` routes
+  through an attached `GpuEngine` when `set_prefer_gpu_matmul(true)` is set.
+  Explicit `matmul_gpu` can fall back to CPU without an engine. The method
+  name alone establishes neither GPU execution nor device residency. See
+  the [backend guide](GPU.md) for additional context.
+
+## Run the existing regression tests
+
+Run these checks from the workspace root.
+
+```bash
+cargo test --locked -p scirust-core --lib backward_preserves_intermediate_node_gradients
+cargo test --locked -p scirust-core --lib binary_ops_reject_variables_from_different_tapes
+cargo test --locked -p scirust-core --lib no_grad
+cargo test --locked -p scirust-core --lib relu_reuses_parent
+cargo test --locked -p scirust-core --lib nn::loss::mse::tests
+cargo test --locked -p scirust-core --lib nn::loss::cross_entropy::tests
 ```
-
-You don't store `Var`s long-term. They're created during a forward pass,
-consumed by ops, and discarded when the tape is dropped.
-
-### `Op`
-
-`Op` is the enum of every operation that can be on the tape:
-
-```rust
-pub enum Op {
-    Input,
-    Add(usize, usize),       // (lhs, rhs) indices in the tape
-    Mul(usize, usize),
-    MatMul(usize, usize),
-    Relu(usize),
-    Conv2dForward { input_idx, weight_idx, bias_idx, config },
-    MaxAxis(usize, u8),
-    // ... ~30 ops total
-}
-```
-
-Each variant stores indices (`usize`) into the tape, not references. This
-keeps the Op `Copy` and avoids self-referential structs.
-
-## Forward pass — how it builds the tape
-
-When you call `x.relu()`:
-
-```rust
-impl<'t> Var<'t> {
-    pub fn relu(self) -> Var<'t> {
-        // 1. Read current value
-        let a = self.tape.values.borrow()[self.idx].as_cpu().clone();
-
-        // 2. Compute output
-        let mut out = a.clone();
-        for x in out.data.iter_mut() { *x = x.max(0.0); }
-
-        // 3. Push a new node on the tape
-        let idx = self.tape.push(
-            Op::Relu(self.idx),                  // remember which op + parent
-            DeviceTensor::cpu(out),              // store the result
-        );
-
-        // 4. Return a new Var pointing at the new node
-        Var { tape: self.tape, idx }
-    }
-}
-```
-
-Notice that `relu` *consumes* `self` (takes by value). This forces a linear
-flow: each Var is used at most once unless explicitly cloned. It's the same
-pattern Rust's iterators use.
-
-## Backward pass — how it propagates gradients
-
-`loss.backward()` does this:
-
-```rust
-pub fn backward(&self) {
-    // 1. Seed: grad of loss = ones
-    let n = self.tape.nodes.borrow().len();
-    self.tape.grads.borrow_mut()[self.idx] = Tensor::ones(...);
-
-    // 2. Walk in reverse topological order (= reverse insertion order
-    //    because we always push children after parents)
-    for i in (0..n).rev() {
-        let op = self.tape.nodes.borrow()[i].op.clone();
-        let grad_out = self.tape.grads.borrow()[i].clone();
-
-        propagate(self.tape, i, op, &grad_out);
-    }
-}
-```
-
-`propagate` is a big match on `Op` that distributes the gradient to parents:
-
-```rust
-fn propagate(tape: &Tape, i: usize, op: Op, grad_out: &Tensor) {
-    match op {
-        Op::Add(a, b) => {
-            // d(a+b)/da = 1, d(a+b)/db = 1
-            accumulate(tape, a, grad_out);
-            accumulate(tape, b, grad_out);
-        }
-        Op::Mul(a, b) => {
-            // d(a*b)/da = b, d(a*b)/db = a
-            let a_val = tape.values.borrow()[a].as_cpu().clone();
-            let b_val = tape.values.borrow()[b].as_cpu().clone();
-            // grad_a = grad_out * b_val  (Hadamard)
-            let mut grad_a = grad_out.clone();
-            for j in 0..grad_a.data.len() { grad_a.data[j] *= b_val.data[j]; }
-            accumulate(tape, a, &grad_a);
-            // ... same for b
-        }
-        Op::Relu(a) => {
-            let a_val = tape.values.borrow()[a].as_cpu().clone();
-            let mut grad_a = grad_out.clone();
-            for j in 0..grad_a.data.len() {
-                if a_val.data[j] <= 0.0 { grad_a.data[j] = 0.0; }
-            }
-            accumulate(tape, a, &grad_a);
-        }
-        // ... ~30 more match arms, one per op
-    }
-}
-```
-
-`accumulate` adds the incoming gradient to the existing one (because a node
-might be used by multiple downstream ops):
-
-```rust
-fn accumulate(tape: &Tape, idx: usize, grad: &Tensor) {
-    let mut grads = tape.grads.borrow_mut();
-    for i in 0..grads[idx].data.len() {
-        grads[idx].data[i] += grad.data[i];
-    }
-}
-```
-
-## SavedData — auxiliary storage per node
-
-Some ops need information beyond their inputs and output for the backward
-pass. Examples:
-
-- **Dropout** keeps a binary mask
-- **MaxAxis** stores the argmax indices
-- **Conv2d on GPU** keeps the im2col tensor in VRAM
-
-We provide a closed enum `SavedData`:
-
-```rust
-pub enum SavedData {
-    None,
-    Tensor(Tensor),
-    Mask { bits: Vec<u8>, len: usize },     // 1 bit per element
-    Indices(Vec<u32>),
-    GpuTensor(Arc<GpuTensor>),               // VRAM-resident
-}
-```
-
-This is type-safe (no `Box<dyn Any>` downcast), memory-efficient (Mask saves
-32× over Vec<f32>), and explicitly limited (can't store arbitrary types).
-
-## DeviceTensor — CPU/GPU mix
-
-Since v8, the tape can store either CPU or GPU tensors:
-
-```rust
-pub enum DeviceTensor {
-    Cpu(Tensor),
-    Gpu(Arc<GpuTensor>),
-}
-```
-
-CPU ops use `.as_cpu()` to extract their input. If a GPU tensor is passed by
-mistake, they panic with a clear message rather than producing wrong results.
-Transitions are explicit: `var.to_gpu(&ctx)` or `var.to_cpu(&ctx)`.
-
-## Lifetime discipline
-
-The `'t` lifetime on `Var<'t>` means you cannot:
-- Use a Var after its tape is dropped (compile error)
-- Mix Vars from different tapes in the same op (compile error)
-
-This makes data parallelism trivial: each thread owns its tape, and the
-compiler statically prevents cross-thread Var leaks.
-
-## What's not on the tape
-
-- **The optimizer** (Adam, SGD) reads gradients and updates weights, but
-  doesn't add nodes. It works on `Vec<usize>` of parameter indices.
-- **Running statistics** in BatchNorm. These update on the module
-  imperatively, not through the autograd graph (they're not differentiable).
-- **Random masks** in Dropout. The mask is generated, stored in
-  `SavedData::Mask`, and applied — the AD treats it as a constant.
-
-## Common patterns
-
-### Custom layer
-
-Implement the `Module` trait:
-
-```rust
-struct MyLayer { weight: Tensor, last_w_idx: Option<usize> }
-
-impl Module for MyLayer {
-    fn forward<'t>(&mut self, tape: &'t Tape, input: Var<'t>) -> Var<'t> {
-        let w = tape.input(self.weight.clone());
-        self.last_w_idx = Some(w.idx());
-        // ... ops using w and input
-    }
-    fn parameter_indices(&self) -> Vec<usize> {
-        self.last_w_idx.into_iter().collect()
-    }
-    fn sync(&mut self, tape: &Tape) {
-        if let Some(i) = self.last_w_idx { self.weight = tape.value(i); }
-    }
-    // ...
-}
-```
-
-### Custom loss
-
-Implement the `Loss` trait:
-
-```rust
-impl Loss for MyLoss {
-    fn forward<'t>(&self, pred: Var<'t>, target: Var<'t>) -> Var<'t> {
-        // build the loss expression on the tape, return scalar Var
-    }
-}
-```
-
-The autograd handles the gradient automatically — you never write a custom
-backward unless you're adding a new low-level op.
-
-## Performance notes
-
-- **Tape allocation is cheap**: a new `Tape::new()` per training step is fine.
-- **Cloning a Var is cheap**: just copies a pointer + index.
-- **Cloning a Tensor is expensive**: it copies all the data. Avoid in hot paths.
-- **Gradients are always CPU** in v9. GPU activation chains are supported,
-  but the backward eventually populates CPU grad buffers.
