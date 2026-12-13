@@ -1,179 +1,105 @@
-# MNIST — Real-world training tutorial
+# Train the MNIST classifier on the CPU
 
-## Goal
+The [workspace example](../examples/mnist_classifier/src/main.rs) classifies
+handwritten digits with a multilayer perceptron. It uses flattened 28 × 28
+images, a linear layer with 256 outputs, ReLU, and a final linear layer with
+10 logits. Training uses cross-entropy and Adam with a learning rate of 0.001,
+a batch size of 64, five epochs and seed 42. The program evaluates the test
+split once after training.
 
-Train a CNN on the official MNIST handwritten digits dataset using:
-- Real data loading (IDX format)
-- DataLoader with shuffle and mini-batching
-- Multi-threaded training (data parallelism)
-- Adam optimizer with CrossEntropy loss
+## 1. Check the code without downloading data
 
-## Step 1 — Get the data
-
-```bash
-mkdir mnist && cd mnist
-curl -O https://storage.googleapis.com/cvdf-datasets/mnist/train-images-idx3-ubyte.gz
-curl -O https://storage.googleapis.com/cvdf-datasets/mnist/train-labels-idx1-ubyte.gz
-curl -O https://storage.googleapis.com/cvdf-datasets/mnist/t10k-images-idx3-ubyte.gz
-curl -O https://storage.googleapis.com/cvdf-datasets/mnist/t10k-labels-idx1-ubyte.gz
-gunzip *.gz
-cd ..
-```
-
-You should now have 4 files in `mnist/`, each ending in `-ubyte`.
-
-## Step 2 — Architecture
-
-A small CNN that gets ~98% test accuracy in 5 epochs:
-
-```
-Input (28×28×1)
-  → Conv2d(1→8, 3×3, same)  + ReLU + MaxPool(2×2)   → (14×14×8)
-  → Conv2d(8→16, 3×3, same) + ReLU + MaxPool(2×2)   → (7×7×16)
-  → Linear(784 → 10)                                 → 10 logits
-```
-
-## Step 3 — Code
-
-```rust
-use scirust_core::autodiff::reverse::Tape;
-use scirust_core::autodiff::optim::{Adam, Optimizer};
-use scirust_core::data::{DataLoader, Dataset};
-use scirust_core::data::mnist::MnistDataset;
-use scirust_core::nn::{
-    PcgEngine, Module, Linear, ReLU, KaimingNormal, Zeros,
-};
-use scirust_core::nn::conv2d::Conv2d;
-use scirust_core::nn::pool::MaxPool2d;
-use scirust_core::nn::conv_utils::Padding;
-use scirust_core::nn::loss::{Loss, strict::CrossEntropyLoss};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Load MNIST
-    let train = MnistDataset::load_idx(
-        "./mnist/train-images-idx3-ubyte",
-        "./mnist/train-labels-idx1-ubyte",
-    )?;
-    let test = MnistDataset::load_idx(
-        "./mnist/t10k-images-idx3-ubyte",
-        "./mnist/t10k-labels-idx1-ubyte",
-    )?;
-
-    println!("Loaded: {} train, {} test", train.len(), test.len());
-
-    // Build model
-    let mut rng = PcgEngine::new(42);
-    let mut conv1 = Conv2d::new(1, 8, 3, 1, Padding::Same,
-        &KaimingNormal, Some(&Zeros), &mut rng).input_dims(28, 28);
-    let mut pool1 = MaxPool2d::new(2, 2).input_shape(8, 28, 28);
-    let mut conv2 = Conv2d::new(8, 16, 3, 1, Padding::Same,
-        &KaimingNormal, Some(&Zeros), &mut rng).input_dims(14, 14);
-    let mut pool2 = MaxPool2d::new(2, 2).input_shape(16, 14, 14);
-    let mut fc = Linear::new(7*7*16, 10, &KaimingNormal, &Zeros, &mut rng);
-
-    // Training setup
-    let batch_size = 64;
-    let mut loader = DataLoader::new(train.into_in_memory(), batch_size, true, 42);
-    let mut optimizer = Adam::new(0.001);
-
-    for epoch in 0..5 {
-        loader.shuffle_epoch(epoch);
-        let mut epoch_loss = 0.0;
-        let mut n_batches = 0;
-
-        for (x_batch, y_batch) in loader.iter() {
-            let tape = Tape::new();
-            let xv = tape.input(x_batch);
-            let yv = tape.input(y_batch);
-
-            // Forward
-            let h1 = conv1.forward(&tape, xv).relu();
-            let p1 = pool1.forward(&tape, h1);
-            let h2 = conv2.forward(&tape, p1).relu();
-            let p2 = pool2.forward(&tape, h2);
-            let logits = fc.forward(&tape, p2);
-
-            // Loss + backward
-            let loss = CrossEntropyLoss.forward(logits, yv);
-            loss.backward();
-
-            // Collect all params from all layers
-            let mut params = Vec::new();
-            params.extend(conv1.parameter_indices());
-            params.extend(conv2.parameter_indices());
-            params.extend(fc.parameter_indices());
-            optimizer.step(&params, &tape);
-
-            // Sync
-            conv1.sync(&tape);
-            conv2.sync(&tape);
-            fc.sync(&tape);
-
-            epoch_loss += tape.value(loss.idx()).data[0];
-            n_batches += 1;
-        }
-
-        // Evaluation on test set
-        let test_acc = evaluate(&mut conv1, &mut pool1, &mut conv2,
-                                &mut pool2, &mut fc, &test);
-        println!("Epoch {epoch}: avg loss = {:.4}, test acc = {:.2}%",
-                 epoch_loss / n_batches as f32, test_acc);
-    }
-
-    Ok(())
-}
-
-// (Evaluation function: forward only, no backward, batch by 256 for memory)
-fn evaluate(...) -> f32 { ... }
-```
-
-## Step 4 — Run
+Run these commands from the SciRust repository root. The loader tests create
+small synthetic IDX files. The second command type-checks the classifier.
 
 ```bash
-cargo run --release -- ./mnist
+cargo test --locked -p scirust-core --lib data::mnist::tests
+cargo check --locked -p mnist_classifier
 ```
 
-Expected output:
+For an end-to-end training example without an external dataset, use the
+[XOR quickstart](QUICKSTART.md).
+
+## 2. Prepare the four IDX files
+
+If you already have uncompressed MNIST files, set `MNIST_DIR` to their
+directory and skip the download. The example expects these exact names.
+
+| Split | Images | Labels |
+|---|---|---|
+| Training | `train-images-idx3-ubyte` | `train-labels-idx1-ubyte` |
+| Test | `t10k-images-idx3-ubyte` | `t10k-labels-idx1-ubyte` |
+
+Otherwise, the following Bash commands use the
+[CVDF MNIST mirror](https://storage.googleapis.com/cvdf-datasets/mnist/train-images-idx3-ubyte.gz)
+and create a fresh directory outside the checkout. They require `curl`,
+`gzip`, `mktemp` and `sha256sum`. Keep the same shell for the next step.
+
+```bash
+MNIST_DIR="$(mktemp -d "$HOME/scirust-mnist.XXXXXXXX")" && (
+  set -eu
+  cd "$MNIST_DIR"
+  base=https://storage.googleapis.com/cvdf-datasets/mnist
+  for file in train-images-idx3-ubyte train-labels-idx1-ubyte \
+              t10k-images-idx3-ubyte t10k-labels-idx1-ubyte
+  do
+    curl -fSL "$base/$file.gz" -o "$file.gz"
+    gzip -dc "$file.gz" > "$file"
+  done
+  sha256sum ./*-ubyte > SHA256SUMS
+  printf 'MNIST_DIR=%s\n' "$MNIST_DIR"
+)
 ```
-Loaded: 60000 train, 10000 test
-Epoch 0: avg loss = 0.5234, test acc = 92.45%
-Epoch 1: avg loss = 0.1823, test acc = 96.12%
-Epoch 2: avg loss = 0.1014, test acc = 97.34%
-Epoch 3: avg loss = 0.0671, test acc = 97.89%
-Epoch 4: avg loss = 0.0489, test acc = 98.21%
+
+Continue only after all four downloads and decompressions succeed. The local
+`SHA256SUMS` records the files you used for later comparisons. It does not
+authenticate the download. To check for subsequent changes, run
+`(cd "$MNIST_DIR" && sha256sum -c SHA256SUMS)`.
+
+## 3. Run a small experiment or the full split
+
+For a shorter trial, use the first 6,000 training and 1,000 test examples.
+
+```bash
+MNIST_DIR="${MNIST_DIR:?Set MNIST_DIR to the IDX directory}" \
+  MNIST_MAX_TRAIN=6000 MNIST_MAX_TEST=1000 \
+  cargo run --locked --release -p mnist_classifier
 ```
 
-## Speeding up with data parallelism
+For the full data, omit the limits. The assignment above makes the limits
+local to that command. If you exported them separately, unset them first.
 
-For multi-core CPUs, use the `parallel_step` helper:
-
-```rust
-use scirust_core::nn::parallel::{ParallelStep, Grads, parallel_step};
-
-struct MnistStepper { /* model fields */ }
-impl ParallelStep for MnistStepper { /* ... */ }
-
-let stepper = MnistStepper { /* ... */ };
-let n_workers = std::thread::available_parallelism()
-    .map(|n| n.get().min(4))
-    .unwrap_or(2);
-
-let (mean_loss, mean_grads) = parallel_step(&stepper, x_batch, y_batch, n_workers);
+```bash
+unset MNIST_MAX_TRAIN MNIST_MAX_TEST
+MNIST_DIR="${MNIST_DIR:?Set MNIST_DIR to the IDX directory}" \
+  cargo run --locked --release -p mnist_classifier
 ```
 
-See [`examples/v7a_mnist_demo`](../examples/v7a_mnist_demo) for a complete example.
+The classifier reads `MNIST_DIR` from the environment. A positional path
+after `--` has no effect. The [IDX loader](../scirust-core/src/data/mnist.rs)
+normalizes pixel bytes to `f32` values in [0, 1] and converts labels to
+one-hot vectors. Both splits are loaded before `subsample` copies the
+requested prefixes. Smaller limits reduce training and evaluation work,
+but the loader still needs memory for the complete input files.
 
-## Common issues
+## 4. Interpret the result
 
-**Magic number incorrect** — The IDX files must be ungzipped. Run `file *-ubyte`
-to confirm they're binary, not gzip-compressed.
+Check the printed dataset path and the `Utilisé` counts. The program shows
+the mean loss per epoch and a final `Accuracy` with the number of correct
+predictions and total test examples.
 
-**Out of memory** — Reduce `batch_size` or use `subsample(n)` on the training
-set during development.
+| Test accuracy | Program verdict | Exit code |
+|---|---|---:|
+| At least 90% | `SUCCÈS` | 0 |
+| At least 85% and below 90% | `PARTIEL` | 0 |
+| Below 85% | `ÉCHEC` | 1 |
 
-**Slow training** — Make sure to compile with `--release`. Debug builds are
-~30× slower for ML workloads.
+These are thresholds in the example. Exit code 0 alone does not establish
+90% accuracy. A short trial can fall below the thresholds. For comparisons,
+record the commit, toolchain, input hashes, both sample counts and measured
+accuracy. A prefix can have a different class distribution than the full
+split.
 
-## Next steps
-
-- [`GPU.md`](GPU.md) — Move conv2d operations to GPU
+If loading fails, check that the four filenames match the table and contain
+uncompressed IDX bytes. A gzip archive renamed to `-ubyte` will fail the IDX
+magic-number check.
