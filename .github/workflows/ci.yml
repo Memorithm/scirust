@@ -709,6 +709,7 @@ jobs:
   gpu-wgpu:
     name: GPU (wgpu / lavapipe)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Install nightly toolchain
@@ -737,10 +738,13 @@ jobs:
             exit 2
           fi
           echo "LAVAPIPE_ICD=$icd"
+          export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
           echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
           echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
           echo "SCIRUST_REQUIRE_WGPU=1" >> "$GITHUB_ENV"
+          echo "SCIRUST_REQUIRE_LAVAPIPE=1" >> "$GITHUB_ENV"
           dpkg-query -W mesa-vulkan-drivers libvulkan1 vulkan-tools
           # Issue #1740: every SIGSEGV seen in wgpu_reference ran on the
           # ubuntu-26.04 image with Mesa 26.0.8 and parallel test threads;
@@ -755,19 +759,30 @@ jobs:
               exit 2
               ;;
           esac
-          vulkaninfo --summary
+          timeout -k 5s 30s vulkaninfo --summary
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      # SCIAGENT's WGPU test module acquires many independent software-Vulkan
-      # devices. Parallel execution can overload lavapipe/LLVM internally and
-      # result in a native SIGSEGV rather than a Rust assertion. Run the *full*
-      # suite serially, preserving every assertion and the required real WGPU
-      # device. Log adapter identities before each test for reproducible crash
-      # diagnosis; a missing adapter remains an error, never an implicit skip.
+      # Issue #1740: retain both complete serial gates. A test name logged
+      # before adapter creation can survive a native crash during acquisition.
       - name: Test wgpu backend on lavapipe (serial, all tests)
+        id: wgpu_suite
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
+          git rev-parse HEAD
+          for key in VK_DRIVER_FILES VK_ICD_FILENAMES WGPU_BACKEND LIBGL_ALWAYS_SOFTWARE \
+            SCIRUST_REQUIRE_WGPU SCIRUST_REQUIRE_LAVAPIPE; do
+            echo "$key=${!key}"
+          done
+          echo "core limit: $(ulimit -c)"
+          for file in /proc/sys/kernel/core_pattern /sys/fs/cgroup/memory.events; do
+            if [[ -r "$file" ]]; then
+              echo "$file"; cat "$file"
+            else
+              echo "$file unavailable"
+            fi
+          done
           RUST_TEST_THREADS=1 cargo +nightly-2026-07-02 test \
             -p scirust-gpu --features wgpu --locked \
             -- --test-threads=1 --nocapture
@@ -785,12 +800,36 @@ jobs:
       # Read-only; never turns a failure green.
       - name: Collect lavapipe crash diagnostics
         if: failure()
+        timeout-minutes: 1
         shell: bash
         run: |
           dpkg-query -W mesa-vulkan-drivers libvulkan1 || true
-          vulkaninfo --summary 2>&1 | grep -E 'driverName|driverInfo|apiVersion' || true
+          timeout -k 5s 20s vulkaninfo --summary 2>&1 | grep -E 'driverName|driverInfo|apiVersion' || true
+          cat /sys/fs/cgroup/memory.events || echo "cgroup memory.events unavailable"
           sudo dmesg --ctime 2>/dev/null | grep -Ei 'segfault|oom|killed process|lavapipe|llvmpipe' | tail -n 50 || true
           free -m || true
+
+      # Compare only after failure on the very same hosted worker. Do not
+      # retry the gate or replace its result, even if both probes pass.
+      - name: Compare serial and parallel wgpu_reference after failure
+        if: failure() && steps.wgpu_suite.outcome == 'failure'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          for threads in 1 4; do
+            echo "wgpu_reference diagnostic: threads=$threads"
+            if timeout -k 10s 120s cargo +nightly-2026-07-02 test \
+              -p scirust-gpu --features wgpu --locked --test wgpu_reference \
+              -- --test-threads="$threads" --nocapture; then
+              echo "wgpu_reference threads=$threads passed"
+            else
+              status=$?
+              echo "::error::wgpu_reference threads=$threads exited $status"
+            fi
+          done
+          exit "$status"
 
   # Native linkage and numerical equivalence of the secure OpenBLAS
   # replacement: cargo-deny alone cannot prove BLAS FFI symbols resolve.
