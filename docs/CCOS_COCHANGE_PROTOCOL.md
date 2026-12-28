@@ -21,13 +21,13 @@ context than a search. The measurable question is therefore:
 
 ## 2. Why existing benchmarks do not answer
 
-- `examples/pure_retrieval_vs_rag.rs` takes as ground truth "the dependency
+- `external/ccos-core/examples/pure_retrieval_vs_rag.rs` takes as ground truth "the dependency
   files that the AST resolved", i.e. **CCOS's own graph**.
   A benchmark whose reference is produced by the system being evaluated
   cannot fail. It measures internal consistency, not value.
-- `examples/recall_eval.rs` runs on a **synthetic corpus**, built with its
+- `external/ccos-core/examples/recall_eval.rs` runs on a **synthetic corpus**, built with its
   own ground truth.
-- `examples/beir_eval.rs` measures document retrieval on scientific
+- `external/ccos-core/examples/beir_eval.rs` measures document retrieval on scientific
   abstracts (SciFact). Useful for situating the retrievers, unrelated to
   code-context selection.
 

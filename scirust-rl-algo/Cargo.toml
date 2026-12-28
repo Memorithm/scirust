@@ -6,9 +6,7 @@ description = "Reinforcement learning for algorithm discovery and meta-learning"
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 scirust-learning = { path = "../scirust-learning" }
-scirust-evo = { path = "../scirust-evo" }
 serde = { version = "1", features = ["derive"] }
 rand = "0.8"
 

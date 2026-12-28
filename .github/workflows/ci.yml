@@ -192,6 +192,127 @@ jobs:
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Build workspace
         run: cargo +nightly-2026-07-02 build --workspace --all-targets --locked
+      - name: Smoke-test bounded local commands in isolated directories
+        timeout-minutes: 10
+        run: |
+          python3 scripts/check_workspace_launches.py <<'TARGETS'
+          --bin ids_demo
+          --bin industrial-monitor
+          --bin adaptive_convergence
+          --bin adm_constraint_sweep
+          --bin adm_homogeneous_evolution
+          --bin adm_kinematics
+          --bin bounded_memory_error
+          --bin bssn_homogeneous_evolution
+          --bin complexity_scaling
+          --bin coordinate_independence
+          --bin covariant_transport
+          --bin curvature_invariants
+          --bin exponential_map
+          --bin flrw_curvature
+          --bin history_retention
+          --bin kerr_fd_sensitivity
+          --bin linearized_gravity
+          --bin modulation_sensitivity
+          --bin orthonormal_tetrad
+          --bin parallel_transport
+          --bin ppn_extraction
+          --bin van_vleck_determinant
+          --bin world_function
+          --bin quickstart_v2
+          --bin finaudit
+          --bin scirust-industrial --help
+          --bin license-tool --help
+          --bin scirust-mcp
+          --bin scirust-opt-bench --help
+          --bin prov --help
+          --bin scirust-rsi --help
+          --bin bn_check
+          --bin edge_oracle
+          --bin layers_check
+          --bin proof_bundle
+          --bin quant_conv_audit
+          --bin quant_conv_int8_audit
+          --bin quant_depthwise_audit
+          --bin quant_pointwise_audit
+          --bin scirust_verify
+          --bin byte-shard --help
+          --bin collect-data --help
+          --bin sciagent --help
+          --bin sciagent-corpus-check empty.json
+          --bin sciagent-dialogue
+          --bin sciagent-eval --help
+          --bin sciagent-plan --help
+          --bin sciagent-train --help
+          --bin scientific-orchestrator
+          --bin tokenizer-profile-verify --help
+          --bin cargo-som som --sarif owned.rs
+          --bin som-analyze --sarif owned.rs
+          --bin industrial-certified-pipeline
+          --bin industrial-conditional-conformal
+          --bin industrial-deployment-policy
+          --bin industrial-estimator-tournament
+          --bin scirust-studio-worker
+          --bin scirust-tdi-bench
+          --bin scirust-tensor-examples
+          --bin sentiment_demo
+          --example v2_discovery_smoke
+          --example claim_audit_benchmark
+          --example counterfactual_benchmark
+          --example effect_estimation_benchmark
+          --example experiment_design_benchmark
+          --example invariance_benchmark
+          --example pc_stable_benchmark
+          --example sensitivity_benchmark
+          --example theory_revision_benchmark
+          --example typed_causal_contract
+          --example anee_phase_c_dose_response
+          --example anee_phase_c_prototype
+          --example anee_phase_d_certificates
+          --example quantum_hybrid_classifier
+          --example quantum_multifeature_classifier
+          --example high_breakdown_benchmark
+          --example leverage_diagnostics_benchmark
+          --example multi_output_benchmark
+          --example robust_regression_contamination
+          --example gate_demo
+          --example atelier
+          --example thermofluides
+          --example transmission
+          --example robust_geometry
+          --example robust_scatter_benchmark
+          --example adaptive_transported_modulated
+          --example adaptive_worldline_stepper
+          --example convergence_study
+          --example coordinate_covariance
+          --example curvature_modulated_memory
+          --example exact_transport_convergence
+          --example kerr_worldline
+          --example proper_time_memory_comparison
+          --example reissner_nordstrom_field_modulation
+          --example schwarzschild_memory
+          --example schwarzschild_orbit_transport
+          --example llm_refine
+          --example rsi_demo
+          --example vst_streaming_embedded
+          --example certified_cluster_count_bound
+          --example certified_medoid_clustering
+          --example industrial_protocol_demo
+          --example consensus_outlier
+          --example learned_multiround
+          --example robust_source_clustering
+          --example scale_aware_source_geometry
+          --example source_clustered_stable_search
+          --example trusted_consensus_contamination
+          --example robust_descriptive
+          --example fuzz_crosscheck 2
+          --example fuzz_optimize 2
+          --example stackup_comparison
+          TARGETS
+      - name: Check the optional fetch CLI without downloading any corpus
+        run: |
+          cargo +nightly-2026-07-02 run --locked -p scirust-sciagent --features fetch --bin fetch-crates -- --help > "$RUNNER_TEMP/fetch-help.txt"
+          grep -F 'Usage:' "$RUNNER_TEMP/fetch-help.txt"
       - name: Run tests
         run: cargo +nightly-2026-07-02 test --workspace --locked
       - name: Check plan admission with and without correctness evidence
@@ -370,6 +491,8 @@ jobs:
         run: cargo +stable check -p scirust --all-targets --features tensor-canonical-cuda --locked
       - name: Test canonical tensor facade on the CPU adapter
         run: cargo +stable test -p scirust --all-targets --features tensor-canonical-cpu --locked
+      - name: Run the canonical tensor example on CPU
+        run: cargo +stable run --locked -p scirust --features tensor-canonical-cpu --example canonical_tensor_cpu
       # Guards the promise the feature makes: the CPU adapter pulls neither wgpu
       # nor CUDA. `scirust-gpu` is a historical crate name, not a GPU build.
       - name: Assert the CPU facade pulls no GPU stack

@@ -1431,7 +1431,6 @@ name = "industrial-monitor"
 version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
- "scirust-core",
  "scirust-events-core",
  "scirust-events-models",
  "scirust-events-runtime",
@@ -1823,7 +1822,6 @@ dependencies = [
 name = "nonlocal-relativity-experiments"
 version = "0.1.0"
 dependencies = [
- "scirust-fractional",
  "scirust-nonlocal-relativity",
  "scirust-relativity",
 ]
@@ -2750,7 +2748,6 @@ dependencies = [
  "scirust-symbolic",
  "scirust-tensor-core",
  "scirust-tensor-runtime",
- "scirust-variational",
  "serde",
  "serde_json",
  "sha2",
@@ -2816,7 +2813,6 @@ dependencies = [
 name = "scirust-audio"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "serde",
  "serde_json",
 ]
@@ -2832,8 +2828,6 @@ dependencies = [
 name = "scirust-automl"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
- "scirust-evo",
  "scirust-gp",
  "serde",
  "serde_json",
@@ -3083,7 +3077,6 @@ dependencies = [
 name = "scirust-events-examples"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "scirust-events-core",
  "scirust-events-models",
  "scirust-events-runtime",
@@ -3095,7 +3088,6 @@ version = "0.1.0"
 dependencies = [
  "scirust-core",
  "scirust-events-core",
- "scirust-learning",
 ]
 
 [[package]]
@@ -3124,7 +3116,6 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "scirust-solvers",
- "scirust-spc",
  "serde",
 ]
 
@@ -3169,7 +3160,6 @@ version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
  "scirust-core",
- "scirust-edge",
  "serde",
  "serde_json",
 ]
@@ -3179,7 +3169,6 @@ name = "scirust-fusion"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "scirust-core",
  "sha2",
 ]
 
@@ -3210,7 +3199,6 @@ dependencies = [
 name = "scirust-graph"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "serde",
  "serde_json",
  "sha2",
@@ -3261,7 +3249,6 @@ version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
  "scirust-events-core",
- "scirust-learning",
  "scirust-pdm",
  "serde",
  "serde_json",
@@ -3272,7 +3259,6 @@ name = "scirust-industrial"
 version = "0.1.0"
 dependencies = [
  "clap",
- "scirust-core",
  "scirust-estimation",
  "scirust-func-safety",
  "scirust-ids",
@@ -3280,7 +3266,6 @@ dependencies = [
  "scirust-mqtt",
  "scirust-nav",
  "scirust-opcua",
- "scirust-pdm",
  "scirust-water",
  "serde",
  "serde_json",
@@ -3290,7 +3275,6 @@ dependencies = [
 name = "scirust-integration"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "scirust-events-core",
  "scirust-events-models",
  "scirust-events-runtime",
@@ -3397,8 +3381,6 @@ name = "scirust-mlops"
 version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
- "scirust-core",
- "scirust-runtime",
  "serde",
  "serde_json",
 ]
@@ -3411,7 +3393,6 @@ version = "0.1.0"
 name = "scirust-mqtt"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "scirust-events-core",
  "serde",
  "serde_json",
@@ -3422,7 +3403,6 @@ name = "scirust-multivariate"
 version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
- "scirust-core",
  "scirust-stats",
  "scirust-units",
  "serde",
@@ -3433,8 +3413,6 @@ dependencies = [
 name = "scirust-nas"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
- "scirust-evo",
  "serde",
  "serde_json",
 ]
@@ -3474,8 +3452,6 @@ dependencies = [
 name = "scirust-nlp-advanced"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
- "scirust-learning",
  "serde",
 ]
 
@@ -3504,7 +3480,6 @@ name = "scirust-opcua"
 version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
- "scirust-core",
  "scirust-events-core",
  "serde",
  "serde_json",
@@ -3536,7 +3511,6 @@ version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
  "scirust-core",
- "scirust-events-core",
  "scirust-signal",
  "serde",
  "serde_json",
@@ -3597,8 +3571,6 @@ name = "scirust-rl-algo"
 version = "0.1.0"
 dependencies = [
  "rand 0.8.7",
- "scirust-core",
- "scirust-evo",
  "scirust-learning",
  "serde",
  "serde_json",
@@ -3652,7 +3624,6 @@ dependencies = [
  "command-group",
  "rand 0.8.7",
  "scirust-agent-protocol",
- "scirust-autodiff",
  "scirust-core",
  "scirust-cuda",
  "scirust-gpu",
@@ -3678,7 +3649,6 @@ dependencies = [
 name = "scirust-sequential"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "serde",
 ]
 
@@ -4012,8 +3982,6 @@ dependencies = [
 name = "scirust-synthesis"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
- "scirust-evo",
  "scirust-symbolic",
  "serde",
  "serde_json",
@@ -4161,7 +4129,6 @@ version = "0.1.0"
 name = "scirust-unsupervised"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "serde",
 ]
 
@@ -4170,9 +4137,7 @@ name = "scirust-variational"
 version = "0.1.0"
 dependencies = [
  "approx",
- "scirust-autodiff",
  "scirust-core",
- "scirust-solvers",
  "scirust-symbolic",
  "serde",
  "serde_json",
@@ -4182,7 +4147,6 @@ dependencies = [
 name = "scirust-vision"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
  "scirust-signal",
  "scirust-special",
  "serde",

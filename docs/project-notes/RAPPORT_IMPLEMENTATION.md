@@ -1,5 +1,9 @@
 # Implementation report — Wavelet–RLS–RTS pipeline
 
+This report preserves the original implementation notes. The section headings
+link to the current source for each stage. The complete pipeline is
+`wavelet_rls_rts_smooth` in `scirust-signal/src/denoise/pipeline.rs`.
+
 Master equation implemented:
 
 $$\hat{\mathbf{x}}_{|N} = \mathbf{M}_{\text{RTS}} \left[ \left( \mathbf{I} - \mathbf{\Delta}_{\text{RLS}}(\mathbf{x}, \lambda) \right) \mathbf{W}^T \mathcal{T}_{\tau}(\mathbf{W}\mathbf{s}) \right]$$
@@ -129,7 +133,7 @@ pub use ukf::Ukf;
 
 ---
 
-## 4. `scirust-signal/src/threshold.rs` — Thresholding operators
+## 4. `scirust-signal/src/denoise/transform.rs` — Thresholding operators
 
 ```rust
 //! Soft and hard thresholding (shrinkage) operators for signal denoising.
@@ -346,7 +350,7 @@ mod tests {
 
 ---
 
-## 5. `scirust-signal/src/wavelet.rs` — Haar transform
+## 5. `scirust-signal/src/denoise/transform.rs` — Haar transform
 
 ```rust
 //! Haar wavelet transform — forward and inverse DWT.
@@ -887,7 +891,7 @@ mod tests {
 
 ---
 
-## 7. `scirust-signal/src/denoise.rs` — Complete pipeline
+## 7. `scirust-signal/src/denoise/pipeline.rs` — Complete pipeline
 
 ```rust
 //! Wavelet–RLS–RTS denoising pipeline.

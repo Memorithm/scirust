@@ -7,7 +7,6 @@ description = "SciRust AST/MIR operator fusion engine for kernel compilation"
 license-file = "../LICENSE.md"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 sha2 = "0.10"
 
 [features]

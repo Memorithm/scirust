@@ -6,7 +6,6 @@ publish = false
 description = "SciRust Integration Kit — backend abstraction, auto-config, and code templates for industrial deployment"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 scirust-signal = { path = "../scirust-signal" }
 scirust-events-core = { path = "../scirust-events-core" }
 scirust-events-models = { path = "../scirust-events-models" }

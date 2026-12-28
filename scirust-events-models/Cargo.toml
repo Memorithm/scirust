@@ -7,4 +7,3 @@ publish = false
 [dependencies]
 scirust-events-core = { path = "../scirust-events-core" }
 scirust-core = { path = "../scirust-core" }
-scirust-learning = { path = "../scirust-learning" }

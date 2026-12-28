@@ -697,8 +697,8 @@ srcc example outputs remain byte-identical (`b2a1a041…`, `4943a4e4…`,
 
 ## Phase 726 — Certified globally-optimal medoid clustering
 
-**Crates:** `scirust-solvers` (`src/combinatorial/mod.rs`, new module) and
-`scirust-srcc` (`src/certified_source.rs`, opt-in integration)
+**Crates:** `scirust-solvers` (`scirust-solvers/src/combinatorial/mod.rs`, new module) and
+`scirust-srcc` (`scirust-srcc/src/certified_source.rs`, opt-in integration)
 
 ### Design
 

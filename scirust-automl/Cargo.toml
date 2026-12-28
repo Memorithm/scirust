@@ -6,8 +6,6 @@ description = "AutoML: automatic pipeline generation, model selection, hyperpara
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
-scirust-evo = { path = "../scirust-evo" }
 scirust-gp = { path = "../scirust-gp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

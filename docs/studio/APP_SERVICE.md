@@ -139,7 +139,7 @@ say.
 
 ## Testing
 
-`tests/worker_supervision.rs` runs against the **real** compiled worker,
+`scirust-studio-app-service/tests/worker_supervision.rs` runs against the **real** compiled worker,
 covering: bootstrap and handshake, a missing worker, a completed run
 committed and verified, genuine fixed-step progress, Robertson's
 indeterminate state, cooperative cancellation, a cancelled run stored as

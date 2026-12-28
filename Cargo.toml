@@ -22,7 +22,6 @@ scirust-learning = { path = "scirust-learning" }
 scirust-neural-operator = { path = "scirust-neural-operator" }
 scirust-solvers = { path = "scirust-solvers" }
 scirust-rsi = { path = "scirust-rsi" }
-scirust-variational = { path = "scirust-variational" }
 tokio = { version = "1", features = ["full"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }

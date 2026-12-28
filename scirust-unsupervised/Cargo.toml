@@ -6,7 +6,6 @@ description = "Unsupervised pattern detection: autoencoders, isolation forest, D
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

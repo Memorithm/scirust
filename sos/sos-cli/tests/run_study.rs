@@ -1090,11 +1090,14 @@ fn a_study_can_ask_how_a_simulated_spectrum_changes() {
     assert!((stored.body.measured.hop_seconds - 5.12).abs() < 1e-9);
     assert_eq!(stored.parents, vec![simulated]);
 
-    // This run is exactly the one that exposed the runt-final-sample bug: a
-    // t_end of 163.84 leaves the accumulated grid a hair short, so the
-    // simulator appends a stray sample. It must be trimmed, not refused.
+    // The indexed grid includes t0 and exactly 16,384 steps of 0.01.
+    // The old accumulated grid added one extra sample near t_end.
     let trajectory: Object<ModeledTrajectoryBody> = store.get_object(simulated).unwrap().unwrap();
-    assert_eq!(trajectory.body.trajectory.len(), 16386);
+    let samples = &trajectory.body.trajectory;
+    assert_eq!(samples.len(), 16_385);
+    assert_eq!(samples.last().unwrap().0.to_bits(), 163.84_f64.to_bits());
+    let grid = sos_scirust::pipeline::uniform_grid(samples).unwrap();
+    assert_eq!(grid.usable_samples, samples.len());
 
     let report = sos_verify_rerun(&store_path, evolved, &runs_path).unwrap();
     assert!(report.contains("REPRODUCED"), "{report}");

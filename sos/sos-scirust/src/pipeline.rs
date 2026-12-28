@@ -201,18 +201,11 @@ pub struct UniformGrid {
 ///
 /// # The runt final sample
 ///
-/// A fixed-step solver advances by accumulating `t += step`, so its grid
-/// drifts by a few parts in `10^12` over a long run. When that drift leaves
-/// the last accumulated `t` just short of `t_end`, `scirust-sim` appends one
-/// extra sample *at* `t_end` — and the gap before it is the leftover, four
-/// picoseconds rather than ten milliseconds.
-///
-/// That is a boundary artifact of clipping to `t_end`, not a varying step, and
-/// it must not be confused with one. It is also **data-dependent**: whether it
-/// happens at all depends on how the drift lands, which is why a `t_end` of
-/// `40.96` produces a clean grid and `163.84` does not. This function accepts
-/// it and reports `usable_samples` one short, so callers analyse the uniform
-/// part and leave the stray sample out.
+/// Current fixed-step simulations compute times by index. Older trajectories
+/// used repeated addition. For example, 16,384 additions of 0.01 can leave the
+/// last time just below 163.84, followed by one extra sample at the endpoint.
+/// A final interval can also be shorter when a run ends between grid points.
+/// In either case, analyse only the uniform prefix.
 ///
 /// A *longer* final gap, or any deviation between interior samples, is still
 /// refused: an adaptive solver varies its step throughout, which is exactly
@@ -727,6 +720,18 @@ mod tests {
             message.contains("adaptive"),
             "the fix must be named: {message}"
         );
+    }
+
+    #[test]
+    fn only_a_short_final_interval_is_trimmed() {
+        let mut trajectory = tone_trajectory(8.0, 100.0, 64);
+        let grid = uniform_grid(&trajectory).unwrap();
+        assert_eq!(grid.usable_samples, 64);
+        let end = trajectory.last().unwrap().0;
+        trajectory.push((end + 4e-12, vec![0.0, 0.5]));
+        assert_eq!(uniform_grid(&trajectory).unwrap(), grid);
+        trajectory.last_mut().unwrap().0 = end + 0.02;
+        assert!(uniform_grid(&trajectory).is_err());
     }
 
     #[test]

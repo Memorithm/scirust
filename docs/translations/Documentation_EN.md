@@ -211,11 +211,11 @@ The corresponding 2-D VST path is available through `vst_denoise2d` in
 
 Real-data validation is checked in addition to synthetic fixtures:
 
-- ECG: `tests/data/ecg_mitbih.csv` and `tests/real_data_ecg.rs`, with
+- ECG: `tests/data/ecg_mitbih.csv` and `scirust-signal/tests/real_data_ecg.rs`, with
   `denoise_real_ecg`.
-- Bearing vibration: `tests/real_data_vibration.rs`, with
+- Bearing vibration: `scirust-signal/tests/real_data_vibration.rs`, with
   `classify_real_bearing`.
-- Speech: `tests/real_data_audio.rs`, with `denoise_real_speech`. The current
+- Speech: `scirust-signal/tests/real_data_audio.rs`, with `denoise_real_speech`. The current
   example explicitly documents that generic `denoise_auto` can over-process
   speech and recommends `stft_wiener_auto` directly for that case.
 

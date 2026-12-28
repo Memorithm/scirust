@@ -1122,7 +1122,7 @@ orientation, over 20 trials per condition, and measure angular error in degrees.
 `scirust_simd::geometry::quaternion::Quaternion<f64>` — a real, generic, deterministic quaternion
 type already in this workspace (`slerp`/`nlerp`/`to_axis_angle`/`from_axis_angle`/`normalize`),
 not reimplemented. This module and its companion example
-(`examples/anee_phase_c_kernel2_quaternion.rs`) are gated behind the `portable-simd` feature
+(`scirust-core/examples/anee_phase_c_kernel2_quaternion.rs`) are gated behind the `portable-simd` feature
 (`scirust_simd::geometry` is itself feature-gated) — built and tested via `cargo test -p
 scirust-core --lib --features portable-simd` and `cargo run -p scirust-core --features
 portable-simd --example anee_phase_c_kernel2_quaternion --release`. A `required-features`
@@ -1214,7 +1214,7 @@ committed benchmark sources before any run.
 
 ### Avenue 1 — dose-response test of the Addendum-2 heuristic
 
-**Protocol** (`examples/anee_phase_c_dose_response.rs`): kernel 1's quantizer level count —
+**Protocol** (`scirust-core/examples/anee_phase_c_dose_response.rs`): kernel 1's quantizer level count —
 fixed at 64 in all published results — becomes an environmental dose knob,
 `L ∈ {8, 16, 64, 256, 1024}`, across kernel 1's three workload families = 15 cells. Per cell,
 *first* the cheap prospective predictor (dev data only: the R-axis-only ablation gap at fixed
@@ -1253,7 +1253,7 @@ author, not as evidence about the heuristic.
 
 ### Avenue 2 — is the "representation graph" really a graph?
 
-**Protocol** (`examples/anee_phase_c_two_hop.rs`): `RepresentationChoice` gained a
+**Protocol** (`scirust-core/examples/anee_phase_c_two_hop.rs`): `RepresentationChoice` gained a
 `Composed(a, b)` variant — encode `x ↦ b(a(x))`, condition number computed by the **exact
 product law of Proposition ANEE-2** (the elasticity chain rule, validated at Decimal prec-60 by
 Z3, and now additionally unit-tested in Rust: `composed_kappa_is_the_exact_product_of_hops`

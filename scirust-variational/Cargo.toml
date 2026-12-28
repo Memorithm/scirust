@@ -10,8 +10,6 @@ repository = "https://github.com/Memorithm/scirust"
 [dependencies]
 scirust-core = { path = "../scirust-core" }
 scirust-symbolic = { path = "../scirust-symbolic" }
-scirust-solvers = { path = "../scirust-solvers" }
-scirust-autodiff = { path = "../scirust-autodiff" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 

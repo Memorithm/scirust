@@ -6,7 +6,6 @@ description = "Audio pattern recognition: MFCC, chroma features, onset detection
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
