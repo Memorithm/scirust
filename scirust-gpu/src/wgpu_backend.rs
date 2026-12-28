@@ -2748,10 +2748,10 @@ impl WgpuContext {
     /// Elementwise resident op that takes GpuTensor-compatible buffers.
     pub fn ew_resident_tensor(
         &self,
-        a: &crate::tensor::GpuTensor,
-        b: &crate::tensor::GpuTensor,
+        a: &crate::resident::GpuTensor,
+        b: &crate::resident::GpuTensor,
         op: u32,
-    ) -> BackendResult<crate::tensor::GpuTensor> {
+    ) -> BackendResult<crate::resident::GpuTensor> {
         if op != 2 && (a.rows != b.rows || a.cols != b.cols)
         {
             return Err(BackendError::ShapeMismatch(format!(
@@ -2813,7 +2813,7 @@ impl WgpuContext {
             }
             self.queue.submit(Some(encoder.finish()));
         }
-        Ok(crate::tensor::GpuTensor {
+        Ok(crate::resident::GpuTensor {
             buf: std::sync::Arc::new(c_buf),
             rows: a.rows,
             cols: a.cols,

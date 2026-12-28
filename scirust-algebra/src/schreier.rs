@@ -5,7 +5,7 @@
 //! completion. All algorithmic storage is selected at compile time.
 
 use crate::core::Group;
-use crate::discrete::Permutation;
+use crate::permutation::Permutation;
 
 /// Error returned when a fixed-capacity Schreier-Sims workspace is insufficient.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

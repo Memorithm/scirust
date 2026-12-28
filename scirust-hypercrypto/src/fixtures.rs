@@ -109,31 +109,7 @@ impl FixtureId {
     }
 }
 
-/// Per-round key material used by the v0.1 round function (spec §12.2).
-#[derive(Copy, Clone, Debug)]
-pub struct RoundMaterial<W: Word> {
-    /// `K_{r,0}` (added to the branch).
-    pub k0: Oct<W>,
-    /// `K_{r,1}` (left multiplier).
-    pub k1: Oct<W>,
-    /// `K_{r,2}` (right multiplier).
-    pub k2: Oct<W>,
-    /// `RC_r` (round-constant XOR).
-    pub rc: Oct<W>,
-}
-
-/// Even–Mansour whitening octonions (spec §12.3).
-#[derive(Copy, Clone, Debug)]
-pub struct Whitening<W: Word> {
-    /// Input-side whitening for `L`.
-    pub in_l: Oct<W>,
-    /// Input-side whitening for `R`.
-    pub in_r: Oct<W>,
-    /// Output-side whitening for `L`.
-    pub out_l: Oct<W>,
-    /// Output-side whitening for `R`.
-    pub out_r: Oct<W>,
-}
+pub use crate::material::{RoundMaterial, Whitening};
 
 /// A fixture: a deterministic source of round material and whitening.
 #[derive(Copy, Clone, Debug)]
@@ -341,5 +317,14 @@ mod tests {
         let m1 = f.round_material::<W8>(3);
         let m2 = f.round_material::<W8>(3);
         assert_eq!(m1.k1.to_u64s(), m2.k1.to_u64s());
+    }
+
+    #[test]
+    fn fixture_preserves_public_material_types() {
+        let f = Fixture::new(FixtureId::Zero);
+        let round: crate::fixtures::RoundMaterial<W8> = f.round_material(0);
+        let whitening: crate::fixtures::Whitening<W8> = f.whitening();
+        assert_eq!(round.k0.to_u64s(), [0; 8]);
+        assert_eq!(whitening.in_l.to_u64s(), [0; 8]);
     }
 }

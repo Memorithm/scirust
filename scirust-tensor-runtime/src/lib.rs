@@ -14,6 +14,7 @@ mod core2_reference;
 mod differential;
 mod error;
 mod graph_session;
+mod handles;
 mod jit;
 mod reference_plan;
 mod spmd;

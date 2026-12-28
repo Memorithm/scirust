@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use scirust_tensor_ir::NodeId;
 
-use crate::ExecutionPlan;
+use crate::instruction::Instruction;
 
 use super::{
     block::IrBlock,
@@ -219,7 +219,7 @@ impl std::error::Error for CompilerIrError {}
 /// Structural, backend-neutral SSA compiler representation.
 ///
 /// This first implementation is a lossless structural bridge from
-/// [`ExecutionPlan`].  It does **not** yet replace the execution-plan or kernel
+/// [`crate::ExecutionPlan`].  It does **not** yet replace the execution-plan or kernel
 /// lowering pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilerIr {
@@ -233,16 +233,19 @@ pub struct CompilerIr {
 
 impl CompilerIr {
     /// Build the initial single-region, single-block SSA compiler IR.
-    pub fn from_execution_plan(plan: &ExecutionPlan) -> Result<Self, CompilerIrError> {
+    pub(crate) fn from_instructions(
+        instructions: &[Instruction],
+        output_nodes: &[NodeId],
+    ) -> Result<Self, CompilerIrError> {
         let entry_region = IrRegionId::new(0);
         let entry_block = IrBlockId::new(0);
 
-        let mut values = Vec::with_capacity(plan.instructions().len());
-        let mut operations = Vec::with_capacity(plan.instructions().len());
-        let mut operation_ids = Vec::with_capacity(plan.instructions().len());
+        let mut values = Vec::with_capacity(instructions.len());
+        let mut operations = Vec::with_capacity(instructions.len());
+        let mut operation_ids = Vec::with_capacity(instructions.len());
         let mut canonical_values = BTreeMap::<NodeId, IrValueId>::new();
 
-        for instruction in plan.instructions()
+        for instruction in instructions
         {
             let operation_id = IrOperationId::new(checked_id(
                 operations.len(),
@@ -282,8 +285,7 @@ impl CompilerIr {
             canonical_values.insert(instruction.id, result_id);
         }
 
-        let outputs = plan
-            .outputs()
+        let outputs = output_nodes
             .iter()
             .map(|node| {
                 canonical_values

@@ -12,7 +12,7 @@
 //! [`HasLearningRate`] interface, so the same schedule can drive tape, N-D, and
 //! raw-slice optimizers.
 
-use crate::optim::HasLearningRate;
+use crate::learning_rate::HasLearningRate;
 
 /// Raises `base` to a non-negative `usize` exponent without narrowing the
 /// exponent to `i32`.

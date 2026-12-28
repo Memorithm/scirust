@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::agent::CertifiedPrediction;
+use crate::prediction::CertifiedPrediction;
 
 /// A proof cannot be produced from non-finite numerical evidence or from an
 /// object that cannot be serialized canonically.
@@ -102,17 +102,17 @@ impl DecisionProof {
         let longs = self
             .records
             .iter()
-            .filter(|r| r.prediction.action == crate::agent::Action::Long)
+            .filter(|r| r.prediction.action == crate::prediction::Action::Long)
             .count();
         let shorts = self
             .records
             .iter()
-            .filter(|r| r.prediction.action == crate::agent::Action::Short)
+            .filter(|r| r.prediction.action == crate::prediction::Action::Short)
             .count();
         let flats = self
             .records
             .iter()
-            .filter(|r| r.prediction.action == crate::agent::Action::Flat)
+            .filter(|r| r.prediction.action == crate::prediction::Action::Flat)
             .count();
         let avg_uncertainty: f32 = if self.records.is_empty()
         {
@@ -220,8 +220,8 @@ fn validate_prediction(prediction: &CertifiedPrediction) -> Result<(), ProofErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::Action;
     use crate::certify::{CertifiedBounds, Interval};
+    use crate::prediction::Action;
 
     fn make_record(symbol: &str, action: Action) -> DecisionRecord {
         let pred = CertifiedPrediction {
@@ -354,5 +354,14 @@ mod tests {
         let mut proof = DecisionProof::from_records(&records).unwrap();
         proof.records[0].prediction.bounds.uncertainty = f32::NAN;
         assert!(!proof.verify());
+    }
+
+    #[test]
+    fn agent_action_round_trips_through_the_record() {
+        let action = Action::from_prediction(-0.2, 0.1);
+        let record = make_record("fixture", action);
+        let json = serde_json::to_string(&record).unwrap();
+        let restored: DecisionRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.prediction.action, Action::Short);
     }
 }

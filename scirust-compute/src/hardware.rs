@@ -356,11 +356,46 @@ const KNOWN_DTYPES: [DType; 13] = [
     DType::F64,
 ];
 
+impl DeviceCapabilities {
+    /// Conservative architecture-neutral hardware view derived from the facts
+    /// represented by this legacy capability structure.
+    ///
+    /// Optional ISA, matrix, memory and reproducibility properties remain
+    /// unknown until a backend or hardware probe advertises them explicitly.
+    pub fn hardware_baseline(&self) -> HardwareCapabilities {
+        HardwareCapabilities::from_device_capabilities(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec;
 
     use super::*;
+
+    #[test]
+    fn legacy_method_and_explicit_conversion_agree() {
+        let mut device = DeviceCapabilities::reference_cpu();
+        device.supports_async_execution = true;
+        device.supported_dtypes.push(DType::F64);
+        assert_eq!(
+            device.hardware_baseline(),
+            HardwareCapabilities::from_device_capabilities(&device)
+        );
+    }
+
+    #[test]
+    fn hardware_baseline_does_not_invent_optional_features() {
+        let hardware = DeviceCapabilities::reference_cpu().hardware_baseline();
+
+        assert!(hardware.isa.features.is_empty());
+        assert_eq!(hardware.isa.vector_model, VectorModel::Unknown);
+        assert_eq!(
+            hardware.execution.async_execution,
+            SupportLevel::Unsupported
+        );
+        assert_eq!(hardware.matrix.accelerated, SupportLevel::Unknown);
+    }
 
     #[test]
     fn support_level_preserves_unknown_state() {

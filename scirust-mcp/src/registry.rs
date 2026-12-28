@@ -72,7 +72,7 @@ impl ToolRegistry {
         // Trading accepts untrusted time-series data and historically contained
         // permissive parser fallbacks. Keep those checks at the common MCP
         // dispatch boundary so all production calls receive the same policy.
-        let arguments = crate::tools::trader_guard::prepare_arguments(name, arguments)?;
+        let arguments = crate::trader_guard::prepare_arguments(name, arguments)?;
         (tool.handler)(arguments)
     }
 

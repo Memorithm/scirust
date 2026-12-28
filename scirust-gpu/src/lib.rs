@@ -52,6 +52,7 @@ mod compute_adapter;
 #[cfg(test)]
 mod compute_conformance;
 mod compute_dispatch;
+mod cpu_buffer;
 mod cpu_reference;
 #[cfg(feature = "flat-autotune")]
 pub mod flat_autotune;
@@ -97,6 +98,8 @@ mod fusion;
 pub mod kernels;
 #[cfg(feature = "wgpu")]
 pub mod ops;
+#[cfg(feature = "wgpu")]
+mod resident;
 #[cfg(feature = "wgpu")]
 mod tensor;
 #[cfg(feature = "wgpu")]

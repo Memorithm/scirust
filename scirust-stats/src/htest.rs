@@ -3,10 +3,10 @@
 //! corresponding distribution in [`crate::dist`] — so every p-value traces back
 //! to the audited `scirust-special` numeric base.
 
+use crate::binary_scale::{binary_exponent, mul_pow2};
 use crate::describe::{mean, median};
 use crate::discrete::DiscreteDistribution;
 use crate::dist::{ChiSquared, Distribution, FisherF, StudentT};
-use crate::nonparam::{binary_exponent, mul_pow2};
 
 /// Outcome of a hypothesis test.
 #[derive(Debug, Clone, Copy, PartialEq)]

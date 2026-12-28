@@ -79,6 +79,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod binary_scale;
 pub mod comb;
 pub mod cox;
 pub mod describe;

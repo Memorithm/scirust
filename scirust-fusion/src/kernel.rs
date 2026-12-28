@@ -7,7 +7,7 @@
 #[cfg(feature = "portable-simd")]
 use std::simd::{StdFloat, f32x4};
 
-use super::fusion::KernelType;
+use super::kernel_type::KernelType;
 
 /// Noyau fusionné — contient les données nécessaires à l'exécution.
 pub struct FusedKernel {

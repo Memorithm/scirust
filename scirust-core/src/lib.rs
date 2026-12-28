@@ -84,6 +84,7 @@ pub mod matrix {
 }
 
 pub mod autodiff;
+mod learning_rate;
 pub mod optim;
 
 pub mod data;

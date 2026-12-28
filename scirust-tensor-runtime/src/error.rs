@@ -25,7 +25,7 @@ use scirust_tensor_compile::{
 use scirust_tensor_ir::{ConstantId, DType, GraphError, NodeId, TensorType};
 use scirust_tensor_reference::{ReferenceGenerationError, ReferenceOpcode};
 
-use crate::canonical::{CanonicalInput, CanonicalValue};
+use crate::handles::{CanonicalInput, CanonicalValue};
 
 /// A failure while turning a `LoweredPlan` into a runnable plan.
 ///

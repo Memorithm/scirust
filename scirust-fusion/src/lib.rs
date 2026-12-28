@@ -30,6 +30,7 @@
 mod fusion;
 mod graph;
 mod kernel;
+mod kernel_type;
 mod patterns;
 
 pub use fusion::{FusionPipeline, KernelType};

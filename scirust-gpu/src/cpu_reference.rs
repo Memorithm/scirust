@@ -77,7 +77,7 @@ use scirust_tensor_reference::{
     PreparedReferenceKernel, ReferenceExecutionError, ReferenceInterpreter,
 };
 
-use crate::compute_adapter::CpuBuffer;
+use crate::cpu_buffer::CpuBuffer;
 
 /// Storage width of one `f32` in a Reference CPU buffer.
 const F32_BYTES: usize = 4;

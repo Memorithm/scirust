@@ -124,6 +124,7 @@ mod canonical;
 mod compiler_ir;
 mod compiler_lowering;
 mod compiler_pipeline;
+mod instruction;
 mod lowering;
 mod memory;
 

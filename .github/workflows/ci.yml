@@ -183,6 +183,8 @@ jobs:
         run: cargo +nightly-2026-07-02 build --workspace --all-targets --locked
       - name: Run tests
         run: cargo +nightly-2026-07-02 test --workspace --locked
+      - name: Check plan admission with and without correctness evidence
+        run: cargo +nightly-2026-07-02 run --locked -p elastic-autotuner --example evidence_gate
 
   # The optional nightly `portable-simd` feature must keep building and
   # testing warning-clean (RUSTFLAGS=-D warnings is set workspace-wide above).

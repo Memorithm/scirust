@@ -3,8 +3,7 @@
 use scirust_compute::{DType, KernelFormat, KernelModule, Shape};
 use scirust_tensor_compile::LogicalKernelId;
 
-use crate::codec;
-use crate::error::{ReferenceDecodeError, ReferenceGenerationError};
+use crate::error::ReferenceGenerationError;
 use crate::format::{REFERENCE_MAX_RANK, ReferenceFormatVersion, ReferenceOpcode};
 
 /// Shape of one operand or result, as it appears on the wire.
@@ -182,25 +181,6 @@ impl ReferenceKernelArtifact {
     /// could disagree.
     pub fn entry_point(&self) -> String {
         format!("scirust_reference_kernel_{}", self.kernel.get())
-    }
-
-    /// Canonical binary encoding of this artefact.
-    ///
-    /// Infallible: every [`ReferenceKernelArtifact`] that exists has already
-    /// been validated, either by
-    /// [`ReferenceKernelGenerator`](crate::ReferenceKernelGenerator) or by
-    /// [`Self::decode`], so encoding it can never fail.
-    pub fn encode(&self) -> Vec<u8> {
-        codec::encode(self)
-    }
-
-    /// Parses, validates and reconstructs an artefact from its canonical
-    /// encoding.
-    ///
-    /// This only decodes the description: it never executes the kernel it
-    /// describes.
-    pub fn decode(bytes: &[u8]) -> Result<Self, ReferenceDecodeError> {
-        codec::decode(bytes)
     }
 
     /// Converts this artefact into a [`KernelModule`] of

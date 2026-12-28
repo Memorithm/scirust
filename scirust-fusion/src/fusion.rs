@@ -8,6 +8,7 @@
 
 use crate::graph::{FusionConstant, OpGraph, OpKind};
 use crate::kernel::FusedKernel;
+pub use crate::kernel_type::KernelType;
 use crate::patterns::FusionPatterns;
 
 /// Pipeline de fusion.
@@ -249,27 +250,6 @@ fn matches_pattern(kinds: &[OpKind], pattern: &[OpKind]) -> bool {
         OpKind::Scale => *a == OpKind::Scale,
         _ => *a == *b,
     })
-}
-
-/// Type de kernel fusionné.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KernelType {
-    // Matrix + activation
-    MatmulSilu,
-    MatmulRelu,
-    MatmulLayerNorm,
-    MatmulSiluLayerNorm,
-    MatmulScale,
-    TwoLayerMlp,
-
-    // Normalization + activation
-    LayerNormActivation,
-
-    // SSM
-    SsmScan,
-
-    // Pas de fusion possible
-    Identity,
 }
 
 impl Default for FusionPipeline {
