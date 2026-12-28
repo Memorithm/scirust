@@ -55,16 +55,11 @@ jobs:
           set -euo pipefail
           base=e5fee8165ccc6ad9f4b1e6f2a50845ab99c34c18
           baseline="$RUNNER_TEMP/comb-negative"
+          # The original topic commit is absent after a squash merge.
+          git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags origin "$base"
           git worktree add --detach "$baseline" "$base"
           mkdir -p "$baseline/scirust-stats/tests"
-          cat > "$baseline/scirust-stats/tests/audit_comb_negative.rs" <<'RS'
-          #[test]
-          fn ln_binomial_large_n_small_k_does_not_cancel() {
-              let actual = scirust_stats::comb::ln_binomial(u64::MAX, 1);
-              let expected = (u64::MAX as f64).ln();
-              assert!((actual - expected).abs() < 1e-12, "actual={actual}, expected={expected}");
-          }
-          RS
+          cp scirust-stats/tests/audit_comb_negative.rs "$baseline/scirust-stats/tests/"
           set +e
           (cd "$baseline" && CARGO_TARGET_DIR="$RUNNER_TEMP/comb-negative-target" cargo +stable test -p scirust-stats --locked --test audit_comb_negative -- --exact ln_binomial_large_n_small_k_does_not_cancel) > evidence/negative.log 2>&1
           status=$?

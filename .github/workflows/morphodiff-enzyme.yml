@@ -59,4 +59,9 @@ jobs:
         env:
           MORPHODIFF_BENCH_ITERS: "20000"
           MORPHODIFF_TRANSFORM_ITERS: "1000"
-        run: cargo +nightly run --release --bin morphodiff-reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +nightly run --release -p scirust-autodiff-enzyme-probe --bin morphodiff-reference | tee reference.log
+          grep -Fx 'benchmark=morphodiff-reference-v1' reference.log
+          grep -Fx 'correctness_gate=passed' reference.log
