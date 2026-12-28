@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-scirust-core = { path = "../../scirust-core" }
 scirust-signal = { path = "../../scirust-signal" }
 scirust-events-core = { path = "../../scirust-events-core" }
 scirust-events-models = { path = "../../scirust-events-models" }

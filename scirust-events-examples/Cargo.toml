@@ -8,4 +8,3 @@ publish = false
 scirust-events-core = { path = "../scirust-events-core" }
 scirust-events-models = { path = "../scirust-events-models" }
 scirust-events-runtime = { path = "../scirust-events-runtime" }
-scirust-core = { path = "../scirust-core" }

@@ -243,7 +243,7 @@ and order-independence, `GraphConstraints`'s mutual-consistency and
 panic-safety-against-a-smaller-DAG, and integration with the pre-existing
 synthetic-data pipeline (`wraps_existing_synthetic_pipeline_output`).
 
-The `examples/typed_causal_contract.rs` example runs the existing (unmodified)
+The `scirust-causal/examples/typed_causal_contract.rs` example runs the existing (unmodified)
 `optimize_causal` → `extract_causal_dag` pipeline on a known synthetic chain,
 wraps every stage in the new typed contracts, and reports the result as
 `EquivalenceClassOnly` — not `Identifiable` — because nothing in this phase
@@ -420,7 +420,7 @@ reimplemented:
   returns singular values pre-sorted descending, and exceedance counting is a
   direct `>=` comparison on already-validated-finite values — so
   `f64::total_cmp` is not needed here.
-- `examples/conditional_independence_benchmark.rs` is deterministic
+- `scirust-causal/examples/conditional_independence_benchmark.rs` is deterministic
   end-to-end (fixed seeds, no wall-clock/hostname in its stdout). Run twice
   and hashed:
 
@@ -439,7 +439,7 @@ reimplemented:
 166 tests existed for `scirust-causal` before this phase (verified directly
 against `origin/master` at `5fd76dcc`, not assumed from prior phases' notes);
 this phase adds **82**: 26 embedded unit tests across the three new private
-modules, 29 in `tests/conditional_independence.rs` (basic correlation cases,
+modules, 29 in `scirust-causal/tests/conditional_independence.rs` (basic correlation cases,
 the three causal motifs — chain/fork/collider, each with the theoretically-
 predicted marginal/conditional (in)dependence pattern verified, including the
 collider's "conditioning induces dependence" case future discovery algorithms
@@ -447,7 +447,7 @@ rely on — confounded association with an observed vs. latent confounder,
 9 dataset-contract checks, JSON round-trip, and 6 property-style invariance
 tests: symmetry, conditioning-set-order, row-order, positive-scale,
 translation, and sign-negation invariance), and 27 in
-`tests/conditional_independence_adversarial.rs` (contamination: vertical
+`scirust-causal/tests/conditional_independence_adversarial.rs` (contamination: vertical
 outliers, bad leverage points, correlated/structured contamination, a clean
 case where classical and robust agree, bitwise-deterministic robust repeats,
 a near-constant conditioning dimension; permutation calibration: determinism,
@@ -473,7 +473,7 @@ Purely additive: four new (private) modules plus new public re-exports
 `RobustCalibration`), 9 new `CausalError` variants and 1 new
 `CausalAssumption` variant (both additive to existing open enums, not
 breaking), 2 new path dependencies. No existing public item's signature
-changed; `examples/typed_causal_contract.rs` is untouched and its behavior is
+changed; `scirust-causal/examples/typed_causal_contract.rs` is untouched and its behavior is
 unaffected.
 
 ### Supported and unsupported claims
@@ -628,11 +628,11 @@ embedded unit tests (6 in `cpdag.rs`, 8 in `skeleton_discovery.rs` including
 two full chain/collider end-to-end recoveries, 12 in `orientation.rs`
 covering v-structure detection, a hand-verified conflicting-demand case, and
 each of R1/R2/R3 in isolation — 3 in `equivalence_class.rs`), 7 in
-`tests/pc_stable.rs` (chain/fork/collider motifs, the chain≡fork Markov-
+`scirust-causal/tests/pc_stable.rs` (chain/fork/collider motifs, the chain≡fork Markov-
 equivalence demonstration, a 4-node case that hand-verifiably requires Meek's
 rule 1 to complete, a 5-node two-chained-collider case resolved by
 v-structures alone, cross-method compatibility with the robust+permutation CI
-method), and 6 in `tests/pc_stable_adversarial.rs` (latent confounding as an
+method), and 6 in `scirust-causal/tests/pc_stable_adversarial.rs` (latent confounding as an
 undisguised negative result, the bounded-`max_conditioning_set_size`
 limitation via direct with/without comparison, `Inconclusive`-never-removes-
 an-edge on genuinely independent data, a relabeling-invariance check,
@@ -646,8 +646,8 @@ bug.
 ### Compatibility
 
 Purely additive. No existing public item's signature changed.
-`examples/typed_causal_contract.rs` and
-`examples/conditional_independence_benchmark.rs` untouched. The crate root's
+`scirust-causal/examples/typed_causal_contract.rs` and
+`scirust-causal/examples/conditional_independence_benchmark.rs` untouched. The crate root's
 docs are updated (five capabilities, not four) and one paragraph in the
 "Causal interpretation" section is corrected: it no longer claims
 equivalence-class discovery is out of scope for the *crate* — only for the
@@ -795,11 +795,11 @@ d-separation — chain/fork/collider, the collider-*descendant* case, the
 M-structure, set-valued queries, overlapping and out-of-range guards; 14
 backdoor — each condition in isolation, the canonical set, minimal-set
 enumeration, and the `max_size` bound's honest incompleteness), 14 in
-`tests/effect_estimation.rs` (recovering known coefficients of `+0.7`,
+`scirust-causal/tests/effect_estimation.rs` (recovering known coefficients of `+0.7`,
 `+0.5`, `0.0`, `−0.6`; standard-error shrinkage with sample size; the
 certificate mirroring the structured estimate exactly; fingerprint
 reproducibility; JSON round-trip), and 9 in
-`tests/effect_estimation_adversarial.rs`.
+`scirust-causal/tests/effect_estimation_adversarial.rs`.
 
 ### Adversarial tests
 
@@ -825,7 +825,7 @@ reproducibility; JSON round-trip), and 9 in
 
 ### Benchmark
 
-`examples/effect_estimation_benchmark.rs`: 13 scenarios, each checked
+`scirust-causal/examples/effect_estimation_benchmark.rs`: 13 scenarios, each checked
 against an explicit oracle on status and (where a true coefficient exists)
 on the estimate. The `latent_confounding` row prints its own bias and
 bias-in-standard-errors, so the failure mode is visible in the output rather
@@ -915,7 +915,7 @@ to compare against domain knowledge, not evidence about the world.
 
 ### Design
 
-`src/sensitivity.rs`, entirely closed-form (no RNG, no simulation, no
+`scirust-causal/src/sensitivity.rs`, entirely closed-form (no RNG, no simulation, no
 re-fitting except in `benchmark_covariate`):
 
 - **Robustness value** `RV_q = ½(√(f_q⁴ + 4f_q²) − f_q²)` with
@@ -1008,7 +1008,7 @@ benchmarking, and the refusal on non-`Identifiable` input.
 
 ### Benchmark
 
-`examples/sensitivity_benchmark.rs`, 5 scenario groups, oracle-checked, with
+`scirust-causal/examples/sensitivity_benchmark.rs`, 5 scenario groups, oracle-checked, with
 the latent-confounder row printing its own measured strengths, predicted bias,
 actual bias and relative error so the central claim is visible in the output.
 
@@ -1105,7 +1105,7 @@ never *how large* the effect is, and is conservative by construction.
 
 ### Design
 
-`src/invariance.rs`. For each candidate subset: pooled regression via 5C.2's
+`scirust-causal/src/invariance.rs`. For each candidate subset: pooled regression via 5C.2's
 `residualize`, then per environment compare inside-vs-outside residuals in
 **mean** (Welch two-sample t, reusing `scirust_stats::htest::t_test_two_sample`)
 and in **variance** (two-sided F, built on `scirust_stats::dist::FisherF`).
@@ -1165,7 +1165,7 @@ round-trip.
 
 ### Benchmark
 
-`examples/invariance_benchmark.rs`, 6 rows, oracle-checked. The headline row
+`scirust-causal/examples/invariance_benchmark.rs`, 6 rows, oracle-checked. The headline row
 prints both methods on the same data: backdoor reports `1.4949` against a
 truth of `0.7` — a **74.8-standard-error** bias, certified `Identifiable` —
 while ICP reports `AssumptionsViolated` with zero accepted subsets.
@@ -1258,7 +1258,7 @@ are different questions, and only the second requires abduction.
 
 ### Implementation
 
-`src/scm.rs` (630 lines). [`LinearScm::new`] validates squareness, finiteness,
+`scirust-causal/src/scm.rs` (630 lines). [`LinearScm::new`] validates squareness, finiteness,
 and **acyclicity** — deliberately not lower-triangularity, so callers need not
 present variables in topological order; the order is computed once at
 construction and stored. A coefficient counts as an edge iff it is exactly
@@ -1305,7 +1305,7 @@ round trip on a four-variable model given out of topological order.
 
 ### Benchmark
 
-`examples/counterfactual_benchmark.rs`, 5 rows plus 3 derived comment lines,
+`scirust-causal/examples/counterfactual_benchmark.rs`, 5 rows plus 3 derived comment lines,
 oracle-checked. It prints both empirical covariance structures side by side
 before printing the diverging answers, so the "identical distribution" claim
 is visible in the output rather than asserted in prose.
@@ -1440,7 +1440,7 @@ been scored wrong.
 
 ### Implementation
 
-`src/experiment_design.rs`. `plan_next_experiment` closes the input, scores
+`scirust-causal/src/experiment_design.rs`. `plan_next_experiment` closes the input, scores
 every feasible target, and ranks by (guaranteed, optimistic, ascending index)
 — a total order, so the ranking never depends on iteration accidents. Three
 outcomes: `Recommended`, `AlreadyDetermined` (nothing left to learn, which is
@@ -1473,7 +1473,7 @@ is visible next to its price.
 
 ### Benchmark
 
-`examples/experiment_design_benchmark.rs`, 8 rows plus 5 derived comment
+`scirust-causal/examples/experiment_design_benchmark.rs`, 8 rows plus 5 derived comment
 lines, oracle-checked. Run-twice SHA-256:
 `c368798e05ef745c1f65a9a702f6adc3aa565e553dd655d641c319f2286e3413`, identical
 between debug and release. All seven prior fingerprints reverified unchanged:
@@ -1608,7 +1608,7 @@ whether blame could be assigned.
 
 ### Implementation
 
-`src/theory_revision.rs`. `revise_assumptions` tallies evidence per assumption,
+`scirust-causal/src/theory_revision.rs`. `revise_assumptions` tallies evidence per assumption,
 assigns a five-way `RevisionVerdict` (`Contradicted`, `JointlyContradicted`,
 `Corroborated`, `Inconclusive`, `Untouched`), and returns a revised registry
 plus an outcome for **every** registered assumption — including the untouched
@@ -1629,7 +1629,7 @@ record rather than erased.
 
 ### Benchmark
 
-`examples/theory_revision_benchmark.rs`, 10 oracle-checked rows plus 4 derived
+`scirust-causal/examples/theory_revision_benchmark.rs`, 10 oracle-checked rows plus 4 derived
 comment lines. Run-twice SHA-256:
 `51413a06e1fe7eb17be11f1cab120d590524d8c2de53b663c3bcb33fd0166927`, identical
 between debug and release. All eight prior fingerprints reverified unchanged:
@@ -1775,7 +1775,7 @@ cannot drift apart silently.
 
 ### Benchmark
 
-`examples/claim_audit_benchmark.rs`, 11 oracle-checked rows plus 4 derived
+`scirust-causal/examples/claim_audit_benchmark.rs`, 11 oracle-checked rows plus 4 derived
 comment lines. Run-twice SHA-256:
 `9d7e6d557188a19f432c6748f794701037050d2e24466650266596bc14446e54`, identical
 between debug and release. All nine prior fingerprints reverified unchanged.

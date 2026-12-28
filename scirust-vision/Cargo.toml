@@ -6,7 +6,6 @@ description = "Computer vision patterns: CNN, object detection, image classifica
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 scirust-signal = { path = "../scirust-signal" }
 scirust-special = { path = "../scirust-special" }
 serde = { version = "1", features = ["derive"] }

@@ -6,7 +6,6 @@ description = "Multivariate pattern detection: PCA, ICA, clustering, Mahalanobis
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 # Robust per-coordinate statistics (median/MAD/IQR) for the fitted scalers in
 # `robust_geometry` — reused, not re-implemented (SRCC program, phase 722).
 scirust-stats = { path = "../scirust-stats" }

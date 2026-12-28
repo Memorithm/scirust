@@ -29,17 +29,13 @@ scirust/
 ├── scirust-core/                      # Core — updated modules
 │   ├── Cargo.toml                     # +libc for pinned memory
 │   └── src/
-│       ├── lib.rs                     # Export quant + tensor/pinned
+│       ├── lib.rs                     # Export quantization + tensor/pinned
 │       ├── tensor/
 │       │   ├── mod.rs                 # +pinned + tiling exports
 │       │   ├── tensor_nd.rs           # TensorND (unchanged)
 │       │   ├── pinned.rs              # PILLAR 2: PinnedBuffer
 │       │   └── tiling.rs              # PILLAR 4: Tiling config + detection
-│       ├── quant/                     # PILLAR 5: Native quantization
-│       │   ├── mod.rs                 # QuantTensor + Quantized trait
-│       │   ├── int8.rs                # int8 quant/dequant + AVX2 SIMD
-│       │   ├── bf16.rs                # bf16 quant/dequant + NEON/SVE
-│       │   └── int4.rs                # int4 packed (8× compression)
+│       ├── quantization.rs            # Quantization and matrix products
 │       └── nn/
 │           ├── mod.rs                 # +fused_ops module
 │           └── fused_ops.rs           # PILLAR 1+4: Fused kernels
@@ -48,7 +44,6 @@ scirust/
     ├── Cargo.toml                     # +libc for SVE detection
     └── src/
         ├── lib.rs                     # +NEON + SVE + runtime dispatch
-        ├── neon.rs                    # PILLAR 4: ARM64 NEON intrinsics
         ├── sve.rs                     # PILLAR 4: ARM SVE intrinsics
         └── matrix/
             ├── backend.rs             # SimdBackend trait (unchanged)
@@ -123,10 +118,10 @@ Detected patterns:
   - ARM64 NEON: tile 32, lane 4
   - ARM64 SVE: scalable tile, configurable lane
 
-### File: `scirust-simd/src/neon.rs`
-- **NEON kernels**: saxpy, add, mul, silu, gelu, relu, layernorm, matmul
-- 4 lanes per register (float32x4_t)
-- Tiling for matmul (32×32 by default)
+### ARM64 NEON
+
+See the backend selection and lane widths in `scirust-simd/src/lib.rs`.
+Feature availability depends on the target and the selected operation.
 
 ### File: `scirust-simd/src/sve.rs`
 - **SVE kernels**: scalable vector length (256-bit on Jetson Thor)
@@ -135,25 +130,12 @@ Detected patterns:
 
 ## Pillar 5: Native Quantization
 
-### File: `scirust-core/src/quant/mod.rs`
-- **Quantized** trait: format, compression ratio
-- **QuantFormat**: Fp32, Int8, Bf16, Int4
-- **QuantTensor**: storage + metadata + dequantize()
+The implementation lives in `scirust-core/src/quantization.rs`.
 
-### File: `scirust-core/src/quant/int8.rs`
-- Per-channel symmetric int8 quantization
-- SIMD dequantization: int8 → f32 in 8 lanes (AVX2)
-- int8 × int8 matmul → int32 accumulator
-
-### File: `scirust-core/src/quant/bf16.rs`
-- f32 ↔ bf16 conversion (LSB truncation)
-- NEON batch: 4 elements per iteration
-- AVX2 batch: 8 elements per iteration
-
-### File: `scirust-core/src/quant/int4.rs`
-- Signed int4 quantization (8× compression)
-- Packing: 2 int4 values per byte
-- int4 packed × int4 packed matmul → fp32
+- `quantize_tensor` and `dequantize_tensor` convert between f32 and signed int8.
+- `quantize_per_channel` computes separate scales for output channels.
+- `matmul_int8` returns int32 accumulators.
+- `nf4_quantize` and `nf4_dequantize` use the NF4 codebook.
 
 ## Multi-platform compatibility
 

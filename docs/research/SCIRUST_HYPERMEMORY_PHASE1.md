@@ -363,7 +363,7 @@ are run, they are reported only alongside the exact hardware, compiler version,
   `BoundedSemanticMemory`. *(Implemented: `S16BoundedMemory` — capacity-capped,
   lowest-retention eviction with ascending-`ConceptId` tie-break, recency bump
   on search, threshold `forget`; behavioural parity with
-  `BoundedSemanticMemory` is tested in `tests/bounded_parity.rs`.)*
+  `BoundedSemanticMemory` is tested in `scirust-hypermemory/tests/bounded_parity.rs`.)*
 * **Phase 3** — residual *learning* (currently stored but frozen), with F4 as
   the gate. *(Implemented: `S16Store::learn_residual` /
   `S16BoundedMemory::learn` — one explicit, deterministic, norm-clamped step
@@ -371,7 +371,7 @@ are run, they are reported only alongside the exact hardware, compiler version,
   residual_bound)`; never autonomous. **F4 is not triggered**: per-record
   isolation makes every other record's effective vector bit-identical after a
   step, and the relative ranking of all other concepts is unchanged for any
-  query — both tested exactly in `tests/f4_learning.rs`. Measured dynamics:
+  query — both tested exactly in `scirust-hypermemory/tests/f4_learning.rs`. Measured dynamics:
   under the clamp the iteration converges to a fixed point that can sit
   slightly below a transient similarity peak; the residual bound caps total
   drift from the immutable anchor.)*
@@ -385,7 +385,7 @@ are run, they are reported only alongside the exact hardware, compiler version,
   candidate sets); builds/searches bit-reproducible. Measured deterministic
   profile (2 000 concepts, `nlist = 32`, 24 seeded queries): recall@10 =
   0.283 / 0.433 / 0.654 / 0.854 / 0.996 / 1.0 at `nprobe` = 1/2/4/8/16/32 —
-  see `tests/phase4_recall.rs`. Honest note: at 16 dimensions the exhaustive
+  see `scirust-hypermemory/tests/phase4_recall.rs`. Honest note: at 16 dimensions the exhaustive
   scan is already fast; the value here is the oracle-measured pattern, not a
   production speedup. Randomized HNSW remains out of scope under the
   determinism contract.)*
@@ -408,7 +408,7 @@ own ordering). Cleanup output is a stored prototype, so denoising is
 additionally bumps the recognized concept's recency at the caller's logical
 tick.
 
-Measured (deterministic, `tests/denoise.rs`): recognition accuracy over 64
+Measured (deterministic, `scirust-hypermemory/tests/denoise.rs`): recognition accuracy over 64
 concepts degrades gracefully — 1.0 / 1.0 / 0.73 / 0.23 at noise amplitudes
 0.1 / 0.25 / 0.5 / 1.0 (relative to unit-norm prototypes); uncorrelated input
 is rejected 200/200 at cosine threshold 0.8; and the payoff on the structure
@@ -428,7 +428,7 @@ as a fusion front-end: per lane, the observation sequence is denoised
 to one estimate handed to the cleanup memory. The naive per-lane `Mean` is kept
 in the same API as the baseline every toolkit strategy must beat.
 
-Measured (deterministic, `tests/observe_fusion.rs`, 64 concepts, 150 trials):
+Measured (deterministic, `scirust-hypermemory/tests/observe_fusion.rs`, 64 concepts, 150 trials):
 
 * heavy broadband noise (amplitude 1.0, 16 observations): recognition rises
   from **0.187 single-shot** to **0.993 (mean)** and **1.000 (Kalman)** — and

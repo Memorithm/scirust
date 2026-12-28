@@ -420,6 +420,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scirust-adaptive-control"
+version = "0.1.0"
+
+[[package]]
 name = "scirust-autodiff"
 version = "0.1.0"
 
@@ -427,8 +431,7 @@ version = "0.1.0"
 name = "scirust-automl"
 version = "0.1.0"
 dependencies = [
- "scirust-core",
- "scirust-evo",
+ "scirust-gp",
  "serde",
  "serde_json",
 ]
@@ -473,17 +476,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scirust-evo"
-version = "0.1.0"
-dependencies = [
- "rand",
- "rand_distr",
- "rayon",
- "thiserror",
- "tracing",
-]
-
-[[package]]
 name = "scirust-gp"
 version = "0.1.0"
 
@@ -512,6 +504,9 @@ dependencies = [
 [[package]]
 name = "scirust-sim"
 version = "0.1.0"
+dependencies = [
+ "scirust-adaptive-control",
+]
 
 [[package]]
 name = "scirust-simd"

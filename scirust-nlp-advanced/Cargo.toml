@@ -6,8 +6,6 @@ description = "Advanced NLP patterns: NER, topic modeling, relation extraction, 
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
-scirust-learning = { path = "../scirust-learning" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

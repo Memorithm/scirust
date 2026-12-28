@@ -141,7 +141,7 @@ genuinely need coordinates.
 Nothing is migrated in place. An immutable store that rewrote its own files
 would invalidate every hash it had recorded — so a v1 run stays a v1 run, and
 new runs are written as v2 beside it. Hashes are over the stored bytes and
-are therefore version-agnostic; `tests/v1_compatibility.rs` pins all of this
+are therefore version-agnostic; `scirust-studio-store/tests/v1_compatibility.rs` pins all of this
 against real v1 fixtures produced by the shipped Phase 2B code.
 
 ## Limitations, stated rather than discovered

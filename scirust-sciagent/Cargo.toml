@@ -8,7 +8,6 @@ description = "SCIAGENT — SLM deterministe entraine from scratch, specialise R
 
 [dependencies]
 scirust-core = { path = "../scirust-core" }
-scirust-autodiff = { path = "../scirust-autodiff" }
 scirust-agent-protocol = { path = "../scirust-agent-protocol" }
 scirust-stats = { path = "../scirust-stats" }
 scirust-metrology = { path = "../scirust-metrology" }

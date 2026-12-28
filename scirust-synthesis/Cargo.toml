@@ -6,9 +6,7 @@ description = "Enhanced program synthesis: multi-variable, rich grammar, sketchi
 license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
-scirust-core = { path = "../scirust-core" }
 scirust-symbolic = { path = "../scirust-symbolic" }
-scirust-evo = { path = "../scirust-evo" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

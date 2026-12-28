@@ -6,7 +6,6 @@ publish = false
 description = "Deterministic, reproducible numerical experiments for the experimental scirust-nonlocal-relativity fractional-memory worldline research layer. Not a physical validation."
 
 [dependencies]
-scirust-fractional = { path = "../../scirust-fractional" }
 scirust-relativity = { path = "../../scirust-relativity" }
 scirust-nonlocal-relativity = { path = "../../scirust-nonlocal-relativity" }
 
