@@ -21,6 +21,7 @@ pub mod protocol;
 pub mod registry;
 pub mod server;
 pub mod tools;
+mod trader_guard;
 
 use registry::ToolRegistry;
 

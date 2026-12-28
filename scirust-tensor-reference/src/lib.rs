@@ -142,6 +142,7 @@ mod format;
 mod generator;
 mod interpreter;
 mod invocation;
+mod prepared;
 
 pub use artifact::{ReferenceAttributes, ReferenceKernelArtifact, ReferenceTensorLayout};
 pub use error::{ReferenceDecodeError, ReferenceExecutionError, ReferenceGenerationError};
@@ -150,7 +151,8 @@ pub use format::{
     ReferenceOpcode,
 };
 pub use generator::{ReferenceKernelGenerator, ReferenceKernelSet};
-pub use interpreter::{PreparedReferenceKernel, ReferenceInterpreter};
+pub use interpreter::ReferenceInterpreter;
+pub use prepared::PreparedReferenceKernel;
 
 #[cfg(test)]
 mod tests;

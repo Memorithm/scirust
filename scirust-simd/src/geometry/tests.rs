@@ -1871,3 +1871,45 @@ fn bezier_works_in_3d() {
         assert!((mid[k] - expect[k]).abs() <= 1e-12);
     }
 }
+
+#[test]
+fn matrix_exp_so3_generator_matches_rotation_matrix() {
+    check_rotation(0.6);
+}
+
+#[test]
+fn negative_rotation_matches_the_fixed_point_exponential() {
+    check_rotation(-0.6);
+}
+
+fn check_rotation(theta: f64) {
+    use crate::fixed::linalg;
+    let q16 = |v: f64| Q16_16::try_from(v).unwrap();
+    // e^{θ·K} = matrice de rotation de Quaternion::from_axis_angle (même
+    // axe/angle) : application exponentielle classique so(3) → SO(3).
+    #[rustfmt::skip]
+    let k = [
+        q16(0.0), q16(-1.0), q16(0.0),
+        q16(1.0), q16(0.0), q16(0.0),
+        q16(0.0), q16(0.0), q16(0.0),
+    ];
+    let theta_k: Vec<Q16_16> = k.iter().map(|&x| x * q16(theta)).collect();
+    let got = linalg::matrix_exp(&theta_k, 3).expect("so(3) : pas de débordement");
+
+    let quat =
+        Quaternion::from_axis_angle([Q16_16::zero(), Q16_16::zero(), Q16_16::one()], q16(theta));
+    let want = quat.to_rotation_matrix();
+    for i in 0..3
+    {
+        for j in 0..3
+        {
+            let diff = (got[i * 3 + j].to_f64() - want[i][j].to_f64()).abs();
+            assert!(
+                diff <= 1e-2,
+                "R[{i},{j}] = {} vs {}",
+                got[i * 3 + j].to_f64(),
+                want[i][j].to_f64()
+            );
+        }
+    }
+}

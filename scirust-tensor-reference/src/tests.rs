@@ -1564,3 +1564,19 @@ fn execution_errors_have_stable_messages() {
         "output must hold 4 element(s) but holds 3"
     );
 }
+
+#[test]
+fn decoded_relu_rejects_bad_calls_before_writing_then_runs() {
+    let plan = single_unary_plan(Operation::Relu, f32_type(vec![2]));
+    let bytes = only_artifact(&plan).encode();
+    let artifact = ReferenceKernelArtifact::decode(&bytes).unwrap();
+    let prepared = PreparedReferenceKernel::from_artifact(&artifact).unwrap();
+    let interpreter = ReferenceInterpreter::new();
+    let mut out = [7., 9.];
+    assert!(interpreter.execute(&prepared, &[&[1.]], &mut out).is_err());
+    assert_eq!(out, [7., 9.]);
+    interpreter
+        .execute(&prepared, &[&[-1., 4.]], &mut out)
+        .unwrap();
+    assert_eq!(out, [0., 4.]);
+}

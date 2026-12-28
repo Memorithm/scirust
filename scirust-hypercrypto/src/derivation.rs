@@ -12,7 +12,7 @@
 
 use crate::algebra::Oct;
 use crate::algebra::word::Word;
-use crate::fixtures::{RoundMaterial, Whitening};
+use crate::material::{RoundMaterial, Whitening};
 use sha2::{Digest, Sha256};
 
 /// Domain-separation namespace (spec §8 domains).

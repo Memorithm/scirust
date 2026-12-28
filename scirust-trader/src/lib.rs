@@ -103,6 +103,7 @@ pub mod performance_convention;
 pub mod performance_report;
 pub mod portfolio;
 pub mod portfolio_opt;
+mod prediction;
 pub mod proof;
 pub mod reconciliation;
 pub mod regime;

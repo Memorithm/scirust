@@ -24,7 +24,7 @@
 //! [`LrSchedule`](crate::autodiff::scheduler::LrSchedule) drives any
 //! optimizer via [`drive`](crate::autodiff::scheduler::LrSchedule::drive).
 
-use crate::optim::HasLearningRate;
+use crate::learning_rate::HasLearningRate;
 use crate::tensor::tensor_nd::TensorND;
 
 /// A handle to one trainable parameter for an optimizer: a mutable view of its

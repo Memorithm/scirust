@@ -23,6 +23,7 @@ on:
       - "tests/**"
       - ".github/workflows/native-arm64.yml"
       - "scripts/native_arm64_gpu_occupant.sh"
+      - "scripts/native_arm64_gpu_lock.sh"
       - "scripts/test_native_arm64_gpu_occupant.sh"
   push:
     branches: [master, main, develop]
@@ -46,6 +47,7 @@ on:
       - "tests/**"
       - ".github/workflows/native-arm64.yml"
       - "scripts/native_arm64_gpu_occupant.sh"
+      - "scripts/native_arm64_gpu_lock.sh"
       - "scripts/test_native_arm64_gpu_occupant.sh"
   workflow_dispatch:
 
@@ -89,7 +91,7 @@ jobs:
       RUST_BACKTRACE: 1
       CARGO_INCREMENTAL: 0
       RUSTFLAGS: "-D warnings"
-      SCIRUST_THOR_GPU_LOCK: /tmp/scirust-thor-gpu.lock
+      SCIRUST_THOR_GPU_LOCK: /dev/nvidia0
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -149,8 +151,8 @@ jobs:
           fi
 
           command -v flock >/dev/null
-          exec 9>"$SCIRUST_THOR_GPU_LOCK"
-          flock -x 9
+          source scripts/native_arm64_gpu_lock.sh
+          lock_native_gpu
           if ! compute_apps="$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null)"; then
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "reason=runtime-unqueryable" >> "$GITHUB_OUTPUT"
@@ -213,8 +215,8 @@ jobs:
         run: |
           set -euo pipefail
           command -v flock >/dev/null
-          exec 9>"$SCIRUST_THOR_GPU_LOCK"
-          flock -x 9
+          source scripts/native_arm64_gpu_lock.sh
+          lock_native_gpu
           cargo test -p scirust-gpu --features cuda --test cuda_reference -- --nocapture
       - name: Test the canonical facade on CUDA
         if: steps.cuda-device.outputs.available == 'true'
@@ -223,8 +225,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          exec 9>"$SCIRUST_THOR_GPU_LOCK"
-          flock -x 9
+          source scripts/native_arm64_gpu_lock.sh
+          lock_native_gpu
           cargo test -p scirust --features tensor-canonical-cuda --test canonical_tensor_cuda -- --nocapture
       - name: Test the CUDA raw runtime
         if: steps.cuda-device.outputs.available == 'true'
@@ -233,8 +235,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          exec 9>"$SCIRUST_THOR_GPU_LOCK"
-          flock -x 9
+          source scripts/native_arm64_gpu_lock.sh
+          lock_native_gpu
           cargo test -p scirust-cuda --features cuda -- --nocapture
       - name: Run Clippy
         run: |

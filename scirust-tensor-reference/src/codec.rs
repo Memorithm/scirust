@@ -532,3 +532,24 @@ fn validate_permutation(
 
     Ok(())
 }
+
+impl ReferenceKernelArtifact {
+    /// Canonical binary encoding of this artefact.
+    ///
+    /// Infallible: every [`ReferenceKernelArtifact`] that exists has already
+    /// been validated, either by
+    /// [`ReferenceKernelGenerator`](crate::ReferenceKernelGenerator) or by
+    /// [`Self::decode`], so encoding it can never fail.
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    /// Parses, validates and reconstructs an artefact from its canonical
+    /// encoding.
+    ///
+    /// This only decodes the description: it never executes the kernel it
+    /// describes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ReferenceDecodeError> {
+        decode(bytes)
+    }
+}

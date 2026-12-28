@@ -13,11 +13,11 @@ use std::collections::BTreeMap;
 use scirust_tensor_ir::{NodeId, Operation, TensorType};
 
 use crate::{
-    Instruction,
     compiler_ir::{
         CompilerAnalysis, CompilerIr, CompilerIrError, IrValueId, LinearLivenessAnalysis,
         verify_compiler_ir,
     },
+    instruction::Instruction,
 };
 
 /// Stable identifier of one logical internal buffer.

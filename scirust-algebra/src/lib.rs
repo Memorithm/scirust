@@ -6,6 +6,7 @@
 //! hot-path data structures use fixed-size arrays and caller-owned storage; algorithms
 //! that intrinsically require growing state expose explicit workspace objects.
 
+mod permutation;
 #[rustfmt::skip]
 mod scalar;
 

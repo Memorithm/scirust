@@ -48,30 +48,7 @@ impl Default for CpuComputeAdapter {
     }
 }
 
-#[derive(Debug)]
-pub struct CpuBuffer {
-    pub(crate) bytes: RefCell<Vec<u8>>,
-    alignment: usize,
-    memory_space: MemorySpace,
-}
-
-impl CpuBuffer {
-    pub fn len(&self) -> usize {
-        self.bytes.borrow().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn alignment(&self) -> usize {
-        self.alignment
-    }
-
-    pub fn memory_space(&self) -> MemorySpace {
-        self.memory_space
-    }
-}
+pub use crate::cpu_buffer::CpuBuffer;
 
 /// A Reference kernel compiled for the CPU backend.
 ///

@@ -112,3 +112,37 @@ assert_code 1 qwen-extra-option remoteops 1 "$qwen_unit" "$qwen_exe" "$qwen_cmd 
 assert_code 1 qwen-wrong-command remoteops 1 "$qwen_unit" "$qwen_exe" "/tmp/llama-server $qwen_cmd"
 
 echo "NATIVE_ARM64_GPU_OCCUPANT_POLICY_PASS cases=$cases (no hardware touched)"
+
+# Use two temporary regular files. No device is opened by this test.
+source scripts/native_arm64_gpu_lock.sh
+lock_dir="$(mktemp -d)"
+trap 'rm -rf "$lock_dir"' EXIT
+legacy="$lock_dir/legacy"
+device="$lock_dir/device"
+touch "$legacy" "$device"
+if SCIRUST_THOR_GPU_LOCK="$device" lock_native_gpu 2>/dev/null; then
+  echo "A regular file must not qualify as the production device" >&2
+  exit 1
+fi
+(
+  lock_native_gpu_pair "$legacy" "$device"
+  for path in "$legacy" "$device"; do
+    if flock -n -E 42 "$path" true; then
+      echo "Another job acquired a reserved GPU lock" >&2
+      exit 1
+    else
+      [[ $? == 42 ]]
+    fi
+  done
+)
+flock -n "$legacy" true
+flock -n "$device" true
+echo "GPU lock contention and release passed"
+
+# A runner-private lock would pass the contention test above in one runner
+# while allowing other runners to overlap on the same physical device.
+for workflow in native-arm64 elastic-latent-kv-phase28 flat-m28-thor-release-evidence sciagent-thor-gate; do
+  file=".github/workflows/$workflow.yml"
+  [[ "$(awk '$1 == "SCIRUST_THOR_GPU_LOCK:" {print $2}' "$file")" == /dev/nvidia0 ]]
+done
+echo "Thor workflows share the device lock"

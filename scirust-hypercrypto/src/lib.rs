@@ -49,6 +49,7 @@ pub mod algebra;
 pub mod analysis;
 pub mod derivation;
 pub mod fixtures;
+mod material;
 pub mod permutation;
 pub mod test_vectors;
 

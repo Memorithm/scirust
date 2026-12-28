@@ -19,7 +19,7 @@ use scirust_compute::DType;
 
 use crate::error::ReferenceExecutionError;
 use crate::format::ReferenceOpcode;
-use crate::interpreter::{PreparedAttributes, PreparedReferenceKernel};
+use crate::prepared::{PreparedAttributes, PreparedReferenceKernel};
 
 /// Validates one invocation against its prepared kernel.
 ///

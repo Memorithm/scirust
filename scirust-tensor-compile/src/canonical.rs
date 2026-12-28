@@ -5,7 +5,7 @@
 
 use core::fmt;
 
-use scirust_tensor_ir::{Graph, GraphError, NodeId, Operation, TensorType};
+use scirust_tensor_ir::{Graph, GraphError, NodeId};
 
 use crate::{
     compiler_ir::{CompilerIr, CompilerIrError, verify_compiler_ir},
@@ -36,16 +36,7 @@ impl From<GraphError> for CompileError {
     }
 }
 
-/// Une instruction conservant les identifiants du graphe canonique.
-///
-/// Elle ne contient ni stockage concret, ni kernel, ni état de backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Instruction {
-    pub id: NodeId,
-    pub operation: Operation,
-    pub inputs: Vec<NodeId>,
-    pub output: TensorType,
-}
+use crate::instruction::Instruction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompileStats {
@@ -232,10 +223,17 @@ impl CanonicalCompiler {
     }
 }
 
+impl CompilerIr {
+    /// Build the initial single-region, single-block SSA compiler IR.
+    pub fn from_execution_plan(plan: &ExecutionPlan) -> Result<Self, CompilerIrError> {
+        Self::from_instructions(plan.instructions(), plan.outputs())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scirust_tensor_ir::{ConstantId, DType, Shape};
+    use scirust_tensor_ir::{ConstantId, DType, Operation, Shape, TensorType};
 
     fn matrix_type() -> TensorType {
         TensorType::new(DType::F32, Shape::new(vec![2, 2]))
@@ -309,5 +307,21 @@ mod tests {
             CanonicalCompiler::new().compile(&graph),
             Err(CompileError::NoOutputs)
         );
+    }
+
+    #[test]
+    fn compiler_ir_preserves_reversed_output_order() {
+        let mut graph = Graph::new();
+        let a = graph.add_input("a", matrix_type()).unwrap();
+        let b = graph.add_input("b", matrix_type()).unwrap();
+        graph.set_outputs(vec![b, a]).unwrap();
+        let plan = CanonicalCompiler::new().compile(&graph).unwrap();
+        let ir = CompilerIr::from_execution_plan(&plan).unwrap();
+        let nodes: Vec<_> = ir
+            .outputs()
+            .iter()
+            .map(|&id| ir.value(id).unwrap().canonical_node())
+            .collect();
+        assert_eq!(nodes, [b, a]);
     }
 }
