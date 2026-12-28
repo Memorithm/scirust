@@ -1,3 +1,5 @@
+mod memory;
+
 use core::fmt;
 
 use crate::{

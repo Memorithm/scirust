@@ -1,6 +1,6 @@
 use crate::MemoryPlan;
 
-use super::{CompilerIr, CompilerIrError, PassManager, PassManagerStats};
+use crate::compiler_ir::{CompilerIr, CompilerIrError, PassManager, PassManagerStats};
 
 impl CompilerIr {
     /// Run the ordered compiler-pass pipeline, then derive logical memory from
@@ -29,6 +29,21 @@ mod tests {
 
     fn ty() -> TensorType {
         TensorType::new(DType::F32, Shape::new(vec![4]))
+    }
+
+    #[test]
+    fn empty_pipeline_preserves_the_unoptimized_memory_plan() {
+        let mut graph = Graph::new();
+        let input = graph.add_input("input", ty()).unwrap();
+        let output = graph.add_node(Operation::Relu, vec![input], ty()).unwrap();
+        graph.set_outputs(vec![output]).unwrap();
+        let plan = CanonicalCompiler::new().compile(&graph).unwrap();
+        let mut ir = CompilerIr::from_execution_plan(&plan).unwrap();
+        let (stats, memory) = ir
+            .run_passes_and_plan_memory(&mut PassManager::new())
+            .unwrap();
+        assert_eq!(stats, PassManagerStats::default());
+        assert_eq!(&memory, plan.memory_plan());
     }
 
     #[test]

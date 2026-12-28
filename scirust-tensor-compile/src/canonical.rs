@@ -36,7 +36,7 @@ impl From<GraphError> for CompileError {
     }
 }
 
-pub use crate::instruction::Instruction;
+use crate::instruction::Instruction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompileStats {

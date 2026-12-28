@@ -128,7 +128,7 @@ mod instruction;
 mod lowering;
 mod memory;
 
-pub use canonical::{CanonicalCompiler, CompileError, CompileStats, ExecutionPlan, Instruction};
+pub use canonical::{CanonicalCompiler, CompileError, CompileStats, ExecutionPlan};
 pub use compiler_ir::{
     AnalysisManager, AnalysisManagerError, CompilerAnalysis, CompilerIr, CompilerIrError,
     CompilerIrIdentifierSpace, CompilerPass, IrBlock, IrBlockId, IrOperation, IrOperationId,
@@ -139,6 +139,7 @@ pub use compiler_ir::{
 pub use compiler_ir::{LinearLiveRange, LinearLiveness, LinearLivenessAnalysis};
 pub use compiler_lowering::{CompilerIrLowerer, CompilerIrLoweringError};
 pub use compiler_pipeline::{CompiledTensorProgram, CompilerPipeline, CompilerPipelineError};
+pub use instruction::Instruction;
 pub use lowering::{
     BinaryKernel, ExternalBinding, ExternalBindings, ExternalValueKind, IdentifierSpace,
     KernelArgument, KernelArgumentAccess, KernelArgumentSource, KernelFamily, KernelLowerer,
