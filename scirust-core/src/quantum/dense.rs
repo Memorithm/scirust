@@ -8,7 +8,7 @@ use super::complex::Complex32;
 use super::complex_gates;
 use super::error::{QuantumError, QuantumResult};
 use super::observable::{Observable, Pauli};
-use crate::nn::PcgEngine;
+use crate::pcg::PcgEngine;
 use std::collections::BTreeMap;
 
 /// Default tolerance for state normalization and unitary norm preservation.

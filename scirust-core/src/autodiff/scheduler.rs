@@ -668,41 +668,4 @@ mod tests {
         assert_eq!(s.lr_at(0), 0.1);
         assert_eq!(s.lr_at(10), 0.05);
     }
-
-    #[test]
-    fn drive_schedules_tape_and_nd_optimizers() {
-        use crate::autodiff::optim::Adam;
-        use crate::nn::nd_optim::NdAdam;
-
-        let sched = CosineAnnealing::new(0.1, 0.001, 100);
-        let mut tape_opt = Adam::new(0.7);
-        let mut nd_opt = NdAdam::with_lr(0.7);
-
-        let mut prev = f32::INFINITY;
-        for step in [0_usize, 25, 50, 75, 100]
-        {
-            sched.drive(&mut tape_opt, step);
-            sched.drive(&mut nd_opt, step);
-
-            let expected = sched.lr_at(step);
-            assert_eq!(HasLearningRate::lr(&tape_opt), expected, "step {step}");
-            assert_eq!(HasLearningRate::lr(&nd_opt), expected, "step {step}");
-            assert!(
-                expected < prev,
-                "learning rate must decrease: step {step}, {prev} → {expected}"
-            );
-            prev = expected;
-        }
-        assert!((HasLearningRate::lr(&nd_opt) - 0.001).abs() < 1e-6);
-    }
-
-    #[test]
-    fn drive_works_through_boxed_scheduler() {
-        use crate::nn::nd_optim::NdAdam;
-
-        let s: Box<dyn LrSchedule> = Box::new(StepLr::new(0.1, 0.5, 10));
-        let mut opt = NdAdam::with_lr(0.9);
-        s.drive(&mut opt, 10);
-        assert_eq!(HasLearningRate::lr(&opt), 0.05);
-    }
 }

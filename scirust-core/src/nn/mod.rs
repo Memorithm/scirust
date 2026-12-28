@@ -67,6 +67,8 @@ pub mod rope;
 pub mod sampling;
 pub mod sequential;
 pub mod smoothing;
+#[cfg(test)]
+mod test_conv_grad;
 #[allow(dead_code)]
 pub mod tiered_latent_kv_backend;
 pub mod transformer;

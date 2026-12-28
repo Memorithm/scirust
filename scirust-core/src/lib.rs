@@ -85,7 +85,9 @@ pub mod matrix {
 
 pub mod autodiff;
 mod learning_rate;
+mod nd_storage;
 pub mod optim;
+mod pcg;
 
 pub mod data;
 pub mod embed;

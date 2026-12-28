@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "scirust-core/src/nn/rng.rs"
+      - "scirust-core/src/pcg.rs"
       - "scirust-core/src/nn/sampling.rs"
       - "scirust-gpu/src/deterministic_sampling_device.rs"
       - "scirust-gpu/src/lib.rs"

@@ -1,12 +1,13 @@
 // scirust-core/src/autodiff/reverse.rs
 // Reverse-mode autodiff — compatible V10A/V11
 
-use crate::nn::conv_utils::im2col_raw;
-use crate::nn::rng::PcgEngine;
-use crate::tensor::tensor_nd::TensorND;
+pub(crate) mod conv;
+use crate::nd_storage::TensorND;
+use crate::pcg::PcgEngine;
 use crate::tn::tt_decompose::{
     TTCores, interleave_weight, reconstruct_matrix, tt_contract_backward,
 };
+use conv::im2col_raw;
 use matrixmultiply::sgemm;
 use std::cell::RefCell;
 
@@ -3037,7 +3038,7 @@ impl Tape {
                         SavedData::Im2Col(c) => c,
                         _ =>
                         {
-                            col_fallback = crate::nn::conv_utils::im2col_raw(
+                            col_fallback = conv::im2col_raw(
                                 values[input].as_cpu(),
                                 batch,
                                 in_c,
@@ -3057,9 +3058,7 @@ impl Tape {
 
                     // dcol = W^T @ dout ; dx = col2im(dcol)
                     let dcol = self.gemm_ab(&weight_t, &dout, true, false);
-                    let dx = crate::nn::conv_utils::col2im_raw(
-                        &dcol, batch, in_c, h, w, kernel, stride, pad,
-                    );
+                    let dx = conv::col2im_raw(&dcol, batch, in_c, h, w, kernel, stride, pad);
                     grads[input].add_assign(&dx);
                 },
                 Op::Conv2dTransposeForward {
@@ -5596,9 +5595,9 @@ mod tests {
     /// (multiply then add/sub, no FMA), across sign/magnitude patterns.
     #[test]
     fn fused_accumulators_match_two_step_bit_for_bit() {
-        let mut rng = crate::nn::PcgEngine::new(0xC0FFEE);
+        let mut rng = crate::pcg::PcgEngine::new(0xC0FFEE);
         let (r, c) = (5usize, 7usize);
-        let rand = |rng: &mut crate::nn::PcgEngine| -> Tensor {
+        let rand = |rng: &mut crate::pcg::PcgEngine| -> Tensor {
             Tensor::from_vec((0..r * c).map(|_| rng.float() * 8.0 - 4.0).collect(), r, c)
         };
         let acc = rand(&mut rng);
@@ -5644,7 +5643,7 @@ mod tests {
     /// équivalent (≤ 1e-6) au softmax libm existant.
     #[test]
     fn softmax_portable_forward_matches() {
-        let mut rng = crate::nn::PcgEngine::new(42);
+        let mut rng = crate::pcg::PcgEngine::new(42);
         let data: Vec<f32> = (0..3 * 7).map(|_| rng.float() * 12.0 - 6.0).collect();
         let t = Tensor::from_vec(data.clone(), 3, 7);
 
@@ -5673,7 +5672,7 @@ mod tests {
     /// figée — c'est le contrat cross-platform du BACKWARD.
     #[test]
     fn softmax_portable_gradient_matches_and_is_fingerprinted() {
-        let mut rng = crate::nn::PcgEngine::new(4242);
+        let mut rng = crate::pcg::PcgEngine::new(4242);
         let data: Vec<f32> = (0..4 * 5).map(|_| rng.float() * 8.0 - 4.0).collect();
         let w: Vec<f32> = (0..4 * 5).map(|_| rng.float()).collect();
 
@@ -6430,7 +6429,7 @@ mod tests {
     /// each block through the existing `matmul`/`matmul_bt` nodes and stacks the
     /// results — the same result, one node instead of `batch`.
     fn bmm2d_matches_reference(batch: usize, m: usize, k: usize, n: usize, transpose_b: bool) {
-        let mut rng = crate::nn::PcgEngine::new(20240501);
+        let mut rng = crate::pcg::PcgEngine::new(20240501);
         let a_rows = batch * m;
         // B is (batch·n × k) when read transposed, else (batch·k × n).
         let (b_rows, b_cols) = if transpose_b

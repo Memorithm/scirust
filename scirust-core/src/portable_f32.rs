@@ -1198,7 +1198,7 @@ pub fn sweep_fingerprint(f: fn(f32) -> f32, step: u64) -> u64 {
 
 /// Recalcule l'empreinte du softmax-contrat ([`PROOF_SOFTMAX_FP`]).
 pub fn proof_softmax_fingerprint() -> u64 {
-    let mut rng = crate::nn::PcgEngine::new(7);
+    let mut rng = crate::pcg::PcgEngine::new(7);
     let xs: Vec<f32> = (0..64).map(|_| rng.float() * 20.0 - 10.0).collect();
     softmax_f32(&xs)
         .iter()
@@ -1207,7 +1207,7 @@ pub fn proof_softmax_fingerprint() -> u64 {
 
 /// Recalcule l'empreinte du GEMM-contrat ([`PROOF_GEMM_FP`]).
 pub fn proof_gemm_fingerprint() -> u64 {
-    let mut rng = crate::nn::PcgEngine::new(1113);
+    let mut rng = crate::pcg::PcgEngine::new(1113);
     let a: Vec<f32> = (0..17 * 13).map(|_| rng.float() * 4.0 - 2.0).collect();
     let b: Vec<f32> = (0..13 * 11).map(|_| rng.float() * 4.0 - 2.0).collect();
     gemm_f32(&a, &b, 17, 13, 11)
@@ -1218,7 +1218,7 @@ pub fn proof_gemm_fingerprint() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nn::PcgEngine;
+    use crate::pcg::PcgEngine;
 
     /// Clé monotone sur les f32 non-NaN (ordre total) pour compter les ulps.
     fn ord_key(x: f32) -> i64 {

@@ -14,7 +14,7 @@
 //! each `(I_k, O_k)` pair is grouped into a single mode of size `I_k * O_k`,
 //! and finally TT-SVD'd. Each core has logical shape `(r_k, I_k * O_k, r_{k+1})`.
 
-use crate::tensor::TensorND;
+use crate::nd_storage::TensorND;
 use crate::tn::ops::svd::truncated_svd;
 
 /// A complete TT decomposition: `d` cores plus their ranks.
