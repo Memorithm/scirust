@@ -138,3 +138,11 @@ fi
 flock -n "$legacy" true
 flock -n "$device" true
 echo "GPU lock contention and release passed"
+
+# A runner-private lock would pass the contention test above in one runner
+# while allowing other runners to overlap on the same physical device.
+for workflow in native-arm64 elastic-latent-kv-phase28 flat-m28-thor-release-evidence sciagent-thor-gate; do
+  file=".github/workflows/$workflow.yml"
+  [[ "$(awk '$1 == "SCIRUST_THOR_GPU_LOCK:" {print $2}' "$file")" == /dev/nvidia0 ]]
+done
+echo "Thor workflows share the device lock"

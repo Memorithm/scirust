@@ -5,6 +5,7 @@ on:
     paths:
       - "scirust-core/src/nn/transformer/**"
       - "scirust-compute/**"
+      - "scripts/native_arm64_gpu_lock.sh"
       - "scirust-gpu/src/deterministic_sampling*.rs"
       - "scirust-gpu/src/elastic_latent_encoder_device/**"
       - "scirust-gpu/examples/resident_generation_benchmark.rs"
@@ -117,13 +118,8 @@ jobs:
       SCIRUST_RESIDENT_BENCH_REPEATS: "7"
       SCIRUST_RESIDENT_BENCH_WARMUP: "3"
       CARGO_INCREMENTAL: "0"
+      SCIRUST_THOR_GPU_LOCK: /dev/nvidia0
     steps:
-      - name: Initialize GPU lock path after runner assignment
-        working-directory: ${{ github.workspace }}
-        env:
-          SCIRUST_THOR_GPU_LOCK: ${{ runner.temp }}/scirust-thor-gpu.lock
-        run: |
-          printf 'SCIRUST_THOR_GPU_LOCK=%s\n' "$SCIRUST_THOR_GPU_LOCK" >> "$GITHUB_ENV"
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           fetch-depth: 1
@@ -150,8 +146,8 @@ jobs:
         run: |
           set -euo pipefail
           command -v flock >/dev/null
-          exec 9>"$SCIRUST_THOR_GPU_LOCK"
-          flock -x 9
+          source scripts/native_arm64_gpu_lock.sh
+          lock_native_gpu
 
           if ! compute_apps="$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null)"; then
             echo "::error::Phase 28 cannot verify Thor occupancy."
@@ -232,9 +228,9 @@ jobs:
         run: |
           set -euo pipefail
           command -v flock >/dev/null
-          exec 9>"$SCIRUST_THOR_GPU_LOCK"
+          source scripts/native_arm64_gpu_lock.sh
           echo "Waiting for exclusive Thor GPU access via $SCIRUST_THOR_GPU_LOCK"
-          flock -x 9
+          lock_native_gpu
           echo "Exclusive Thor GPU access acquired."
 
           if ! compute_apps="$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null)"; then
