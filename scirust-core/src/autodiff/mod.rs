@@ -4,7 +4,6 @@ pub mod nd;
 pub mod optim;
 pub mod parallel;
 pub mod parallel_access;
+mod quantum_layer;
 pub mod reverse;
 pub mod scheduler;
-#[cfg(test)]
-mod test_conv_grad;

@@ -5,7 +5,7 @@ with the decision for the parity program. Source: full audit 2026-08-04.
 
 ## 1. `TensorND` — two implementations
 
-| | Prototype `scirust-tensor-core` | Core `scirust-core/src/tensor/tensor_nd.rs` |
+| | Prototype `scirust-tensor-core` | Core `scirust-core/src/nd_storage.rs` + `scirust-core/src/tensor/tensor_nd.rs` |
 | --- | --- | --- |
 | Storage | `Vec<f32>` + explicit strides field | `Arc<[f32]>` + shape (row-major) |
 | Errors | `Result<_, String>` | `SciRustError` |

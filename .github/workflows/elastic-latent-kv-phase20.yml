@@ -6,6 +6,7 @@ on:
       - "scirust-core/src/nn/transformer/mini_llm.rs"
       - "scirust-core/src/nn/sampling.rs"
       - "scirust-core/src/nn/rng.rs"
+      - "scirust-core/src/pcg.rs"
       - "scirust-gpu/src/deterministic_sampling_device.rs"
       - "scirust-gpu/src/elastic_latent_encoder_device.rs"
       - "scirust-gpu/src/elastic_latent_encoder_device/minillm.rs"

@@ -38,7 +38,7 @@
 use std::cell::RefCell;
 
 use crate::autodiff::reverse::Tensor;
-use crate::tensor::tensor_nd::TensorND;
+use crate::nd_storage::TensorND;
 
 #[derive(Clone)]
 enum Op {

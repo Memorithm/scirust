@@ -279,7 +279,7 @@ impl Mps {
 mod tests {
     use super::gates::*;
     use super::*;
-    use crate::nn::PcgEngine;
+    use crate::pcg::PcgEngine;
 
     // --- Dense reference simulator (ground truth) ---------------------------------
 
