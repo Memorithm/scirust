@@ -132,9 +132,6 @@ jobs:
   finmigrate-compiler:
     name: finmigrate GnuCOBOL Equivalence
     runs-on: ubuntu-22.04
-    defaults:
-      run:
-        working-directory: scirust-finmigrate/tests/compiler-derived/gnucobol-3.1.2
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Install GnuCOBOL 3.1.2
@@ -143,11 +140,12 @@ jobs:
           sudo apt-get install -y -qq gnucobol
           cobc --version
       - name: Verify integrity manifest (SHA-256)
+        working-directory: scirust-finmigrate/tests/compiler-derived/gnucobol-3.1.2
         run: sha256sum -c SHA256SUMS
       - name: Model-equivalence check (no compiler; version-independent)
-        run: python3 tools/run_baselines.py check
+        run: python3 scirust-finmigrate/tests/compiler-derived/gnucobol-3.1.2/tools/run_baselines.py check
       - name: Reproduce baselines vs live GnuCOBOL (verify)
-        run: python3 tools/run_baselines.py verify
+        run: python3 scirust-finmigrate/tests/compiler-derived/gnucobol-3.1.2/tools/run_baselines.py verify
 
   build-test:
     name: Build & Test (nightly, x86_64)

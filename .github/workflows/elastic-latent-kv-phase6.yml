@@ -48,8 +48,8 @@ jobs:
 
       - name: Deterministic harness
         run: |
-          cargo +1.89.0 run --quiet --release --bin phase6_harness > phase6-a.csv
-          cargo +1.89.0 run --quiet --release --bin phase6_harness > phase6-b.csv
+          cargo +1.89.0 run --quiet --release -p scirust-elastic-latent-kv --bin phase6_harness > phase6-a.csv
+          cargo +1.89.0 run --quiet --release -p scirust-elastic-latent-kv --bin phase6_harness > phase6-b.csv
           cmp phase6-a.csv phase6-b.csv
           python3 - <<'PY'
           import csv
@@ -61,6 +61,7 @@ jobs:
               rows = list(reader)
               fields = reader.fieldnames
 
+          assert rows, "phase6_harness produced no data"
           assert fields is not None
           assert len(fields) == 36, len(fields)
           assert len(rows) == 12, len(rows)
