@@ -50,6 +50,19 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - run: bash scripts/test_acceptance_protocol.sh
 
+  ccos-editor:
+    name: CCOS editor entry and renderer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Compile the extension and test its command without a live editor
+        working-directory: external/ccos-core/editors/vscode
+        run: |
+          cp ../../../../scripts/ccos/vscode/package-lock.json .
+          npm ci --ignore-scripts
+          npm test
+          node --test ../../../../scripts/ccos/extension.test.cjs
+
   fmt:
     name: Format Check
     runs-on: ubuntu-latest
